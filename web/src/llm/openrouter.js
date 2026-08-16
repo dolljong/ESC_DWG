@@ -53,6 +53,13 @@ function describeError(err, status) {
   if (err.metadata?.reasons) parts.push(`reasons: ${[].concat(err.metadata.reasons).join(', ')}`)
   if (err.code && err.code !== status) parts.push(`code: ${err.code}`)
 
+  // The hints below explain OpenRouter's own terse errors. A proxy that does
+  // its own gating answers with a plain message instead — telling a visitor who
+  // simply has not logged in that their API key is invalid is worse than saying
+  // nothing — so only add them to a payload that actually came from upstream.
+  const fromProvider = err.metadata != null || err.code != null
+  if (!fromProvider) return parts.join(' · ')
+
   if (status === 401) parts.push('→ the API key is invalid')
   if (status === 402) parts.push('→ the account is out of credits')
   if (status === 429) {
