@@ -126,7 +126,7 @@ function extractPointAndRest(remainder, variables) {
 // ─── Entity keywords ───────────────────────────────────────────────────────
 const ENTITY_KEYWORDS = new Set([
   'line', 'circle', 'arc', 'rect', 'polyline', 'pline',
-  'solid', 'donut', 'text', 'hdim', 'ldim', 'adim',
+  'solid', 'donut', 'text', 'hdim', 'vdim', 'ldim', 'adim',
 ]);
 
 // ─── Text alignment map ────────────────────────────────────────────────────
@@ -283,32 +283,80 @@ export function parseScript(script) {
         throw new Error('text syntax: text <point> [LB|CB|RB|LM|CM|RM|LT|CT|RT|L|C|R] height "content"');
       }
 
-      // ── hdim / ldim / adim ────────────────────────────────
-      // <pt1> <pt2> <offset>, matching the desktop build. The offset is where
-      // the dimension line sits; how it is measured differs per command and is
-      // resolved in dxf-generator, which needs the raw points anyway.
-      if (cmdWord === 'hdim' || cmdWord === 'ldim' || cmdWord === 'adim') {
+      // ── hdim / vdim / adim ────────────────────────────────
+      // <pt1> <pt2> [<pt3> ...] <tier> [sum] — the 수식계산기 (#dwg) syntax, so
+      // the same dimension line moves between the two apps unchanged.
+      //
+      // Every consecutive pair becomes a dimension of its own, and all of them
+      // share one dimension line taken from the first point: the first point
+      // sets the baseline, the rest are projected onto it. That is what makes a
+      // run of part dimensions line up even when the corners they measure sit
+      // at different heights.
+      //
+      // The number after the points is a tier, not a distance. Tier 1 is the
+      // first row out from the geometry, 2 the row beyond it, and the sign
+      // picks the side. dxf-generator turns it into a distance using DIMSCALE,
+      // so one setting re-scales the whole annotation with the drawing.
+      if (cmdWord === 'hdim' || cmdWord === 'vdim' || cmdWord === 'ldim' || cmdWord === 'adim') {
+        // ldim is what this project called a vertical dimension before the
+        // syntax was matched to 수식계산기's; kept so older scripts still run.
+        const type = cmdWord === 'ldim' ? 'vdim' : cmdWord;
         const tokens = tokeniseArgs(line.slice(cmdWord.length));
-        if (tokens.length !== 3) {
-          throw new Error(`${cmdWord} expects: ${cmdWord} <pt1> <pt2> <offset>, got ${tokens.length} arguments`);
+        const hasSum = tokens.length > 0 && tokens[tokens.length - 1].toLowerCase() === 'sum';
+        const tierAt = tokens.length - (hasSum ? 2 : 1);
+        if (tierAt < 2) {
+          throw new Error(`${cmdWord} expects: ${cmdWord} <pt1> <pt2> [<pt3> ...] <tier> [sum]`);
         }
-        const p1 = resolvePoint(tokens[0], variables);
-        const p2 = resolvePoint(tokens[1], variables);
-        const offset = Number(safeEval(tokens[2], variables));
-        if (!Number.isFinite(offset)) throw new Error(`${cmdWord} offset must be a number`);
+        const tier = Number(safeEval(tokens[tierAt], variables));
+        if (!Number.isFinite(tier)) throw new Error(`${cmdWord} tier must be a number`);
+        const pts = tokens.slice(0, tierAt).map((t) => resolvePoint(t, variables));
 
-        // A dimension whose two points collapse along the measured direction
-        // has no geometry. The viewer only logs a console warning for that, so
-        // reject it here where the line number can be reported.
-        const span = cmdWord === 'hdim' ? Math.abs(p2[0] - p1[0])
-                   : cmdWord === 'ldim' ? Math.abs(p2[1] - p1[1])
-                   : Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
-        if (span === 0) {
-          const what = cmdWord === 'hdim' ? 'horizontal ' : cmdWord === 'ldim' ? 'vertical ' : '';
-          throw new Error(`${cmdWord} measures zero ${what}distance between the two points`);
+        // The direction measured along. adim takes it from the first point to
+        // the last, so an intermediate point need not sit exactly on that line.
+        let dir;
+        if (type === 'hdim') {
+          dir = [1, 0];
+        } else if (type === 'vdim') {
+          dir = [0, 1];
+        } else {
+          const last = pts[pts.length - 1];
+          const len = Math.hypot(last[0] - pts[0][0], last[1] - pts[0][1]);
+          if (len === 0) {
+            throw new Error('adim needs a non-zero distance from its first point to its last');
+          }
+          dir = [(last[0] - pts[0][0]) / len, (last[1] - pts[0][1]) / len];
         }
 
-        entities.push({ type: cmdWord, p1, p2, offset });
+        // A pair with nothing between them along that direction draws a
+        // zero-length dimension. The viewer only logs a console warning for
+        // that, so reject it here where the line number can be reported.
+        for (let i = 0; i < pts.length - 1; i++) {
+          const span =
+            (pts[i + 1][0] - pts[i][0]) * dir[0] + (pts[i + 1][1] - pts[i][1]) * dir[1];
+          if (span === 0) {
+            throw new Error(
+              `${cmdWord} measures zero distance between points ${i + 1} and ${i + 2}`,
+            );
+          }
+        }
+
+        entities.push({ type, points: pts, tier });
+
+        // `sum` repeats the overall span one tier further out — the row a chain
+        // of part dimensions is nearly always accompanied by. Two points are
+        // already that span, so it would only draw them twice.
+        //
+        // 수식계산기 puts the total on tier 2 flat; deriving it from the tier
+        // given instead is the same thing for the tier-1 chains anyone writes,
+        // and keeps a chain drawn further out from landing on its own total.
+        if (hasSum && pts.length > 2) {
+          const sign = tier >= 0 ? 1 : -1;
+          entities.push({
+            type,
+            points: [pts[0], pts[pts.length - 1]],
+            tier: sign * (Math.abs(tier) + 1),
+          });
+        }
         continue;
       }
 

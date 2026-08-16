@@ -9,10 +9,11 @@
 
 import { DIM_DEFAULTS, autoDimScale } from './dxf-generator.js';
 
-// Versioned: the defaults changed to the house style (red, dots, DIMSCALE 100),
-// and a settings entry saved under the old ones would hide them for anyone who
-// had already opened the dialog once.
-const STORAGE_KEY = 'esc_dwg.dimSettings.v2';
+// Versioned: a settings entry saved under older defaults would hide the current
+// ones from anyone who had already opened the dialog once. v3 is the move to
+// DIMSCALE 자동 — a script now places its dimension lines in DIMSCALE multiples,
+// so a stored 100 would throw them two metres off a 400 mm section.
+const STORAGE_KEY = 'esc_dwg.dimSettings.v3';
 
 /**
  * The AutoCAD Color Index entries worth offering, with the RGB each one shows

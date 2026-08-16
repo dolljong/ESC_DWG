@@ -98,30 +98,33 @@ text pTitle CB 80 "TEXT ALIGNMENT"
   },
 
   {
-    name: '3. 치수선 (hdim/ldim/adim)',
-    script: `# 치수선 3종. 문자·화살표 크기는 재는 거리에 맞춰 자동으로 정해집니다.
-# 오프셋은 좌표가 아니라 "첫 번째 점에서 잰 거리"입니다.
+    name: '3. 치수선 (hdim/vdim/adim)',
+    script: `# 치수선 3종. 문자·화살표 크기는 도면 크기에 맞춰 자동으로 정해집니다.
+# 마지막 숫자는 거리가 아니라 "단(段)" — 1단이 도형에 가장 가까운 줄이고
+# 부호가 방향입니다. 실제 거리는 DIMSCALE(치수 설정)이 정합니다.
 B = 1200
 H = 800
 
 # ── 점 ───────────────────────────────
 p1 = 0, 0            # 좌하
-p2 = B, 0            # 우하
-p3 = B, H            # 우상
-p4 = 0, H            # 좌상
+p2 = B/3, 0          # 하단 1/3 지점
+p3 = B, 0            # 우하
+p4 = B, H            # 우상
+p5 = 0, H            # 좌상
 pTitle = B/2, H+150  # 제목
 
-pline p1 p2 p3 p4 p1
-line p1 p3
+pline p1 p3 p4 p5 p1
+line p1 p4
 
-# 수평 거리 — 오프셋 음수는 아래쪽
-hdim p1 p2 -200
+# 수평 — 점을 여러 개 나열하면 이웃끼리 치수가 하나씩 생기고
+# sum 을 붙이면 전체 거리가 한 단 바깥에 추가됩니다. 음수는 아래쪽.
+hdim p1 p2 p3 -1 sum
 
-# 수직 거리 — 오프셋 양수는 오른쪽
-ldim p2 p3 250
+# 수직 — 양수는 오른쪽
+vdim p3 p4 1
 
-# 실제(경사) 거리 — 치수선이 두 점 방향에 나란함
-adim p1 p3 150
+# 실제(경사) 거리 — 치수선이 첫 점 → 끝 점 방향에 나란함
+adim p1 p4 1
 
 text pTitle CB 70 "DIMENSIONS"
 `,
@@ -233,9 +236,9 @@ donut r3 0 D
 donut r4 0 D
 donut r5 0 D
 
-# 치수
-hdim p1 p2 -120
-ldim p2 p3 150
+# 치수 — 마지막 숫자는 도형에서 몇 번째 줄인지(단)
+hdim p1 p2 -1
+vdim p2 p3 1
 
 text pTitle CB 45 "RC BEAM 400x700"
 text pTop LM 35 "상부 2-D25"
@@ -285,29 +288,19 @@ t3 = toe+tw2, H       # 배면 하단
 t4 = B, H             # 뒷굽 끝
 
 # ── 이름표 위치 ──────────────────────
-od = 500              # 상부 치수선 오프셋 (원점이 모두 y=H 라 값 하나로 통일)
-pTitle = B/2, H+od+600
+pTitle = B/2, H+2000
 pToe = toe/2, tf/2
 pHeel = B-800, tf/2
 
-# 수평 1단 — 앞굽폭 · 벽체하단두께 · 뒷굽폭
-hdim a1 b1 -800
-hdim b1 b2 -800
-hdim b2 a2 -800
+# 아래 1단 — 앞굽폭 · 벽체하단두께 · 뒷굽폭
+# sum 이 저판 전체 폭을 2단에 자동으로 더합니다.
+hdim a1 b1 b2 a2 -1 sum
 
-# 수평 2단 — 저판 전체 폭
-hdim a1 a2 -1600
+# 위 1단 — 앞굽끝 · 전면경사 · 상단폭 · 배면경사 · 뒷굽끝
+hdim t1 t2 a6 a5 t3 t4 1
 
-# 수평 상단 — 앞굽끝 · 전면경사 · 상단폭 · 배면경사 · 뒷굽끝
-hdim t1 t2 od
-hdim t2 a6 od
-hdim a6 a5 od
-hdim a5 t3 od
-hdim t3 t4 od
-
-# 수직 — 저판 두께 · 벽체 높이 (한 줄로 연결)
-ldim a2 a3 1000
-ldim a3 t4 1000
+# 오른쪽 1단 — 저판 두께 · 벽체 높이, sum 으로 전체 높이까지
+vdim a2 a3 t4 1 sum
 
 text pTitle CB 220 "RETAINING WALL H=5.0m"
 text pToe CM 150 "앞굽"
@@ -361,21 +354,11 @@ rect o1 o3
 pline i1 i2 i3 i4 i5 i6 i7 i8 i1
 line cl1 cl2
 
-# 수평 1단 — 벽체두께 · 내공폭 · 벽체두께
-hdim o1 d1 -800
-hdim d1 d2 -800
-hdim d2 o2 -800
+# 수평 — 벽체두께 · 내공폭 · 벽체두께, sum 으로 전체 폭까지
+hdim o1 d1 d2 o2 -1 sum
 
-# 수평 2단 — 전체 폭
-hdim o1 o2 -1600
-
-# 수직 1단 — 하부슬래브 · 내공높이 · 상부슬래브
-ldim o2 e1 800
-ldim e1 e2 800
-ldim e2 o3 800
-
-# 수직 2단 — 전체 높이
-ldim o2 o3 1600
+# 수직 — 하부슬래브 · 내공높이 · 상부슬래브, sum 으로 전체 높이까지
+vdim o2 e1 e2 o3 1 sum
 
 text pTitle CB 200 "BOX CULVERT 3.0 x 2.5"
 text pIn LT 180 "내공"
@@ -408,8 +391,10 @@ m3 = 0, -40
 m4 = 0, 40
 
 # 치수 · 이름표
-w1 = -OD/2, 0        # 외경 좌
-w2 = OD/2, 0         # 외경 우
+# 치수선 위치는 단(段)이라 도면 크기를 따라갑니다. 원을 확실히 비켜 가도록
+# 보조점을 원 아래(외경 접선 높이)에 두고 거기서 1단을 내립니다.
+w1 = -OD/2, -OD/2    # 외경 좌
+w2 = OD/2, -OD/2     # 외경 우
 pTitle = 0, OD/2+90
 
 circle pc OD/2
@@ -425,7 +410,7 @@ circle h6 hd/2
 line m1 m2
 line m3 m4
 
-hdim w1 w2 -OD/2-120
+hdim w1 w2 -1
 text pTitle CB 45 "FLANGE 6-M24 (B.C.D 460)"
 `,
   },

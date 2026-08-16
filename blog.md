@@ -74,7 +74,7 @@ circle pc H/4
 text pc CM 80 "CENTER"
 ```
 
-변수, 점, 수학 함수를 조합해서 복잡한 도형도 만들 수 있습니다. 지원 도형: line, circle, arc, rect, polyline, solid, donut, text, 치수선(hdim, ldim, adim) 등.
+변수, 점, 수학 함수를 조합해서 복잡한 도형도 만들 수 있습니다. 지원 도형: line, circle, arc, rect, polyline, solid, donut, text, 치수선(hdim, vdim, adim) 등.
 
 ## 프로젝트 구조
 

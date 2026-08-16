@@ -57,8 +57,8 @@ Naming guide — short, ASCII, and grouped by role so the set reads as a legend:
 p1..pn for a main outline, o1..on / i1..in for outer vs inner outlines,
 a1..an for a traced perimeter, c1..cn for circle centres, d1..dn or e1..en for
 dimension helper points, pTitle / pNote / pTop for label anchors. Do not name a
-point after a command word (line, rect, text, arc, solid, donut, hdim, ldim,
-adim, circle, pline, polyline) or a math function.
+point after a command word (line, rect, text, arc, solid, donut, hdim, vdim,
+ldim, adim, circle, pline, polyline), after \`sum\`, or after a math function.
 
 Why: the named points are the drawing's vocabulary. When revising a script,
 REUSE the existing names — keep them stable, add new points to the point block
@@ -97,23 +97,48 @@ rather than renaming or inlining coordinates, and refer to geometry by name
         Filled ring. These are DIAMETERS, not radii, and outer must exceed inner.
         donut pc 100 200
 
-    hdim <pt1> <pt2> <offset>
-        Horizontal dimension: measures the HORIZONTAL distance between the two
-        points. Offset is where the dimension line sits relative to pt1:
-        positive is above, negative is below.
-        hdim p1 p2 -150
+    hdim <pt1> <pt2> [<pt3> ...] <tier> [sum]
+        Horizontal dimension: measures the HORIZONTAL distance between each
+        consecutive pair of points. Positive tier puts the dimension line above
+        pt1, negative below.
+        hdim p1 p2 -1
+        hdim a1 b1 b2 a2 -1 sum
 
-    ldim <pt1> <pt2> <offset>
-        Vertical dimension: measures the VERTICAL distance between the two
-        points. Positive offset puts the dimension line to the right of pt1,
-        negative to the left.
-        ldim p2 p3 150
+    vdim <pt1> <pt2> [<pt3> ...] <tier> [sum]      (alias: ldim)
+        Vertical dimension: measures the VERTICAL distance between each
+        consecutive pair. Positive tier puts the dimension line to the right of
+        pt1, negative to the left.
+        vdim p2 p3 1
+        vdim o2 e1 e2 o3 1 sum
 
-    adim <pt1> <pt2> <offset>
-        Aligned dimension: measures the true distance between the two points,
-        with the dimension line parallel to them. Offset is the perpendicular
-        distance from that line, positive to the left of pt1 → pt2.
-        adim p1 p3 100
+    adim <pt1> <pt2> [<pt3> ...] <tier> [sum]
+        Aligned dimension: measures the true distance between each consecutive
+        pair, with the dimension line parallel to pt1 → last point. The tier is
+        perpendicular to that line, positive to its left.
+        adim p1 p3 1
+
+### How dimensions work
+
+LIST THE POINTS, DO NOT REPEAT THE COMMAND. Consecutive points each become one
+dimension and they all share a single dimension line, taken from the FIRST
+point — so a run of part dimensions lines up even where the corners it measures
+sit at different heights. Three hdim lines measuring three parts of the same
+edge is wrong; one hdim with four points is right.
+
+The last number is a TIER, not a distance. 1 is the row nearest the geometry, 2
+the row beyond it, and the sign picks the side. The actual distance is
+10 x (1 + tier) x DIMSCALE, chosen by the app — never write a distance like
+-800 there.
+
+\`sum\` adds the overall first-to-last dimension one tier further out. Use it
+whenever a chain of parts should also show its total; do not write the total as
+a separate command.
+
+    hdim a1 b1 b2 a2 -1 sum     correct — 3 parts on tier 1, total on tier 2
+    hdim a1 b1 -1               wrong when b1 b2 a2 continue the same run:
+    hdim b1 b2 -1               list them in one command instead
+    hdim a1 a2 -2               wrong — that is what sum is for
+    hdim a1 b1 -800             wrong — 800 is a distance, not a tier
 
     text <pt> [align] <height> "content"
         Alignment is optional and defaults to LB. HEIGHT IS REQUIRED and always
@@ -139,10 +164,11 @@ Trigonometric functions take RADIANS — use radians(45) to convert from degrees
 - Text content must be wrapped in double quotes and cannot itself contain a
   double quote. It must fit on one line.
 - Dimension text height is chosen automatically from the overall size of the
-  drawing and is the same for every dimension in it, so hdim/ldim/adim take no
+  drawing and is the same for every dimension in it, so hdim/vdim/adim take no
   height argument. Do not add one.
-- Offsets are distances, not coordinates: they are measured from the first
-  point, not from the origin.
+- A dimension's last number is a tier (1, 2, -1 …), never a distance in drawing
+  units, and the dimension line is placed relative to the first point, never to
+  the origin.
 - There are no layers, colours, line weights or line types. Do not invent
   commands or options beyond the list above.`
 
@@ -168,9 +194,9 @@ line p2 p4
 circle pc H/4
 text pc CM 80 "CENTER"
 
-# Dimensions, placed clear of the outline
-hdim p1 p2 -200
-ldim p2 p3 200`,
+# Dimensions — tier 1 is the row nearest the outline
+hdim p1 p2 -1
+vdim p2 p3 1`,
   },
   {
     user: '반지름 500인 원 둘레에 볼트 구멍 6개를 균등 배치해줘',
@@ -195,6 +221,34 @@ circle h3 d/2
 circle h4 d/2
 circle h5 d/2
 circle h6 d/2`,
+  },
+  {
+    user: '폭 3000 높이 2000 박스 단면, 벽두께 250. 가로·세로 치수를 부분과 전체로 넣어줘',
+    assistant: `\
+# ── Sizes ────────────────────────────
+B = 3000       # overall width
+H = 2000       # overall height
+t = 250        # wall thickness
+
+# ── Points ───────────────────────────
+o1 = 0, 0            # outer bottom-left
+o2 = B, 0            # outer bottom-right
+o3 = B, H            # outer top-right
+i1 = t, t            # inner bottom-left
+i2 = B-t, H-t        # inner top-right
+
+# ── Dimension helper points ──────────
+d1 = t, 0            # left wall inner face, dropped to the bottom edge
+d2 = B-t, 0          # right wall inner face, dropped to the bottom edge
+e1 = B, t            # bottom slab top, carried to the right edge
+e2 = B, H-t          # top slab soffit, carried to the right edge
+
+rect o1 o3
+rect i1 i2
+
+# Parts on tier 1, overall on tier 2 via sum
+hdim o1 d1 d2 o2 -1 sum
+vdim o2 e1 e2 o3 1 sum`,
   },
 ]
 
