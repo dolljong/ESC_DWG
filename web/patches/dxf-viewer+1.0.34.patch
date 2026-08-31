@@ -1,0 +1,133 @@
+diff --git a/node_modules/dxf-viewer/src/DxfScene.js b/node_modules/dxf-viewer/src/DxfScene.js
+index c1721a2..916e8a6 100644
+--- a/node_modules/dxf-viewer/src/DxfScene.js
++++ b/node_modules/dxf-viewer/src/DxfScene.js
+@@ -1,6 +1,6 @@
+ import { DynamicBuffer, NativeType } from "./DynamicBuffer.js"
+ import { BatchingKey } from "./BatchingKey.js"
+-import { Matrix3, Vector2 } from "three"
++import { Matrix3, ShapeUtils, Vector2 } from "three"
+ import { TextRenderer, ParseSpecialChars, HAlign, VAlign } from "./TextRenderer.js"
+ import { RBTree } from "./RBTree.js"
+ import { MTextFormatParser } from "./MTextFormatParser.js"
+@@ -28,6 +28,23 @@ const MAX_HATCH_LINES = 20000
+  * out-of-memory issues on bad files.
+  */
+ const MAX_HATCH_SEGMENTS = 20000
++/** Limit triangles number produced by a single solid hatch. */
++const MAX_SOLID_HATCH_TRIANGLES = 100000
++
++/** Even-odd point in polygon test. `polygon` is an array of Vector2, implicitly closed. */
++function IsPointInsidePolygon(pt, polygon) {
++    let inside = false
++    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
++        const a = polygon[i]
++        const b = polygon[j]
++        if ((a.y > pt.y) != (b.y > pt.y) &&
++            pt.x < (b.x - a.x) * (pt.y - a.y) / (b.y - a.y) + a.x) {
++
++            inside = !inside
++        }
++    }
++    return inside
++}
+ 
+ 
+ /** Default values for system variables. Entry may be either value or function to call for obtaining
+@@ -1026,9 +1043,95 @@ export class DxfScene {
+         }
+     }
+ 
++    /**
++     * Fill a solid hatch (pattern name "SOLID", group code 70 = 1) by triangulating its boundary
++     * loops. Upstream skips such hatches entirely, which leaves the filled areas empty.
++     *
++     * Loops are classified by containment depth: even depth is an outer contour, odd depth is a
++     * hole of the contour that encloses it (odd parity rule).
++     */
++    *_DecomposeSolidHatch(entity, blockCtx) {
++        const loops = this._GetHatchBoundaryLoops(entity)
++        if (loops.length == 0) {
++            return
++        }
++
++        const layer = this._GetEntityLayer(entity, blockCtx)
++        const color = this._GetEntityColor(entity, blockCtx)
++        const transform = this._GetEntityExtrusionTransform(entity)
++
++        const depths = loops.map((loop, i) => {
++            let depth = 0
++            for (let j = 0; j < loops.length; j++) {
++                if (i != j && IsPointInsidePolygon(loop[0], loops[j])) {
++                    depth++
++                }
++            }
++            return depth
++        })
++
++        let triangles = 0
++
++        for (let i = 0; i < loops.length; i++) {
++            if (depths[i] % 2 != 0) {
++                /* A hole, handled together with its enclosing contour. */
++                continue
++            }
++            const contour = loops[i]
++            const holes = []
++            for (let j = 0; j < loops.length; j++) {
++                if (i != j && depths[j] == depths[i] + 1 &&
++                    IsPointInsidePolygon(loops[j][0], contour)) {
++
++                    holes.push(loops[j])
++                }
++            }
++
++            let faces
++            try {
++                faces = ShapeUtils.triangulateShape(contour, holes)
++            } catch (e) {
++                console.warn("Failed to triangulate solid hatch boundary loop", e)
++                continue
++            }
++            if (faces.length == 0) {
++                continue
++            }
++            triangles += faces.length
++            if (triangles > MAX_SOLID_HATCH_TRIANGLES) {
++                console.warn("Too many triangles produced by solid hatch")
++                return
++            }
++
++            /* triangulateShape() indices address the contour vertices followed by the hole
++             * vertices, in this order.
++             */
++            const vertices = []
++            const AddVertices = pts => {
++                for (const pt of pts) {
++                    vertices.push(transform ? pt.clone().applyMatrix3(transform) : pt)
++                }
++            }
++            AddVertices(contour)
++            for (const hole of holes) {
++                AddVertices(hole)
++            }
++
++            const indices = []
++            for (const face of faces) {
++                indices.push(face[0], face[1], face[2])
++            }
++
++            yield new Entity({
++                type: Entity.Type.TRIANGLES,
++                vertices, indices, layer, color
++            })
++        }
++    }
++
+     *_DecomposeHatch(entity, blockCtx) {
+         if (entity.isSolid) {
+-            //XXX solid hatch not yet supported
++            yield* this._DecomposeSolidHatch(entity, blockCtx)
+             return
+         }
+ 
