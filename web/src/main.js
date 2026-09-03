@@ -6,6 +6,7 @@ import { SCRIPT_EXAMPLES } from './script-examples.js';
 import { createPointOverlay } from './point-labels.js';
 import { initDimSettings } from './dim-settings.js';
 import { initChat } from './llm/chat-ui.js';
+import { detectDxfEncoding, fetchBytes } from './dxf-encoding.js';
 
 // ─── Viewer initialisation ─────────────────────────────────────────────────
 const container = document.getElementById('viewer');
@@ -34,13 +35,25 @@ const helpBody      = document.getElementById('help-body');
 const exampleSelect = document.getElementById('example-select');
 
 // ─── Load DXF helper ────────────────────────────────────────────────────────
+// 파일을 먼저 받아 인코딩(UTF-8 / CP949 등)을 판별한 뒤 뷰어에 넘긴다.
+// dxf-viewer 는 fileEncoding 을 생성 옵션으로만 받으므로 파일마다 바꿔 끼운다.
+// 받은 바이트는 blob URL 로 넘겨 같은 파일을 두 번 내려받지 않는다.
 async function loadDxf(url, name) {
   fileName.textContent = name;
   status.textContent = 'Loading...';
+  let blobUrl = null;
   try {
     viewer.Clear();
+    const bytes = await fetchBytes(url, (received, total) => {
+      const pct = total ? Math.round((received / total) * 100) : 0;
+      status.textContent = `fetch: ${pct}%`;
+    });
+    const { encoding, version, codepage } = detectDxfEncoding(bytes);
+    console.log(`DXF encoding: ${encoding} (version ${version ?? '?'}, codepage ${codepage ?? '-'})`);
+    viewer.options.fileEncoding = encoding;
+    blobUrl = URL.createObjectURL(new Blob([bytes]));
     await viewer.Load({
-      url,
+      url: blobUrl,
       fonts: ['./fonts/malgun.ttf'],
       progressCbk: (phase, processed, total) => {
         const pct = total ? Math.round((processed / total) * 100) : 0;
@@ -52,6 +65,8 @@ async function loadDxf(url, name) {
   } catch (err) {
     status.textContent = 'Error: ' + err.message;
     console.error(err);
+  } finally {
+    if (blobUrl) URL.revokeObjectURL(blobUrl);
   }
 }
 
@@ -271,3 +286,20 @@ scriptEditor.addEventListener('keydown', (e) => {
     scriptEditor.selectionStart = scriptEditor.selectionEnd = start + 4;
   }
 });
+
+// ─── View-only Mode (Iframe Integration) ────────────────────────────────────
+const urlParams = new URLSearchParams(window.location.search);
+if (urlParams.get('viewOnly') === 'true') {
+  document.getElementById('toolbar').style.display = 'none';
+  document.getElementById('script-panel').style.display = 'none';
+  document.getElementById('script-panel').classList.remove('visible');
+  document.getElementById('content-area').style.height = '100vh';
+  
+  // Trigger viewer resize after layout change
+  window.dispatchEvent(new Event('resize'));
+
+  const dxfUrl = urlParams.get('dxfUrl');
+  if (dxfUrl) {
+    loadDxf(dxfUrl, decodeURIComponent(dxfUrl.split('/').pop() || '도면'));
+  }
+}
