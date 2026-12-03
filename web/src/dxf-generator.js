@@ -338,6 +338,25 @@ function dimAnchor(geom) {
   return point3d(geom.d2[0], geom.d2[1], 0);
 }
 
+/**
+ * Where a dimension is drawn, as point chains: its dimension line through the
+ * projected points, and an extension line from each measured point to it. For
+ * picking and selection boxes (drag-edit.js), which need the line where it
+ * actually sits — tier × DIMSCALE out from the first point.
+ *
+ * @param {object} ent         an hdim / vdim / adim entity
+ * @param {object[]} entities  the whole drawing, which an auto DIMSCALE is sized from
+ * @param {object} settings    the 치수 설정 values
+ * @returns {[number, number][][]}
+ */
+export function dimensionOutline(ent, entities, settings = {}) {
+  const { scale } = resolveDimStyle(entities, settings);
+  const axis = dimAxis(ent);
+  const off = tierOffset(ent.tier, scale);
+  const onLine = ent.points.map((p) => projectToDimLine(p, axis, off));
+  return [onLine, ...ent.points.map((p, i) => [p, onLine[i]])];
+}
+
 /** Measurement text, formatted the way DIMDEC 0 asks for: whole units. */
 function dimText(geom) {
   return String(Math.round(geom.length));

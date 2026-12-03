@@ -1,6 +1,6 @@
 import { DxfViewer } from 'dxf-viewer';
 import { parseScript } from './script-parser.js';
-import { generateDxf } from './dxf-generator.js';
+import { generateDxf, dimensionOutline } from './dxf-generator.js';
 import { SCRIPT_HELP_HTML } from './script-help.js';
 import { SCRIPT_EXAMPLES } from './script-examples.js';
 import { createPointOverlay } from './point-labels.js';
@@ -9,6 +9,7 @@ import { initChat } from './llm/chat-ui.js';
 import { detectDxfEncoding, fetchBytes } from './dxf-encoding.js';
 import { initPanelResizer } from './panel-resizer.js';
 import { createDragEditor } from './drag-edit.js';
+import { createHistory } from './history.js';
 
 // ─── Viewer initialisation ─────────────────────────────────────────────────
 const container = document.getElementById('viewer');
@@ -19,6 +20,17 @@ const viewer = new DxfViewer(container, {
   colorCorrection: true,
 });
 viewer.Subscribe('message', (e) => console.log('Viewer message:', e));
+
+// Mouse buttons, CAD style: the left button selects (drag-edit.js), the wheel
+// button pans, the wheel zooms. The viewer builds fresh controls on every load
+// with left = pan, so its factory is wrapped to remap them each time.
+// THREE.MOUSE.PAN; `three` is only a dependency of dxf-viewer, not of this app.
+const MOUSE_PAN = 2;
+const createControls = viewer._CreateControls.bind(viewer);
+viewer._CreateControls = () => {
+  createControls();
+  viewer.controls.mouseButtons = { LEFT: -1, MIDDLE: MOUSE_PAN, RIGHT: -1 };
+};
 
 // ─── DOM references ─────────────────────────────────────────────────────────
 const fileInput     = document.getElementById('fileInput');
@@ -230,6 +242,11 @@ let lastRunScript = null;
  */
 async function runScript(opts = {}) {
   const script = scriptEditor.value;
+  // Every redraw is an undo step: typed changes, AI edits, examples and drags
+  // all come through here. Undo itself restores a recorded state, so it does
+  // not record again.
+  history.push(script);
+  updateHistoryButtons();
   const entities = parseEditor();
   if (entities.length === 0) return;
 
@@ -267,10 +284,10 @@ function restoreView(v) {
   viewer.Render();
 }
 
-// ─── Drag editing ───────────────────────────────────────────────────────────
-// Drag a shape on the drawing and the script's point definitions follow; see
-// drag-edit.js for the gestures and script-move.js for how the text changes.
-const editBtn = document.getElementById('editMode');
+// ─── Selection and drag editing ─────────────────────────────────────────────
+// Select shapes with the left button (click, window, crossing) and drag them —
+// the script's point definitions follow; see drag-edit.js for the gestures and
+// script-move.js for how the text changes.
 const dragEditor = createDragEditor({
   viewer,
   container,
@@ -282,41 +299,76 @@ const dragEditor = createDragEditor({
   },
   selectLine,
   notify: (msg) => { status.textContent = msg; },
-});
-
-editBtn.addEventListener('click', () => {
-  const on = !dragEditor.isEnabled();
-  editBtn.classList.toggle('active', on);
-  dragEditor.setEnabled(on);
-  if (on && lastRunScript === null) status.textContent = 'Run Script 로 그린 도면만 편집할 수 있습니다';
+  dimOutline: (ent, all) => dimensionOutline(ent, all, dimSettings.get()),
 });
 
 /**
- * Replace the editor text as an edit the browser can undo, so Ctrl+Z in the
- * editor takes a drag back. Only the changed span is replaced, which keeps the
- * undo step small and the caret near the change.
+ * Put new text in the editor and scroll to where it first differs. Undo is the
+ * app's own (see history below), not the textarea's, so a plain assignment.
  */
 function replaceEditorText(next) {
   const prev = scriptEditor.value;
   let a = 0;
   while (a < prev.length && a < next.length && prev[a] === next[a]) a++;
-  let b = 0;
-  while (
-    b < prev.length - a && b < next.length - a &&
-    prev[prev.length - 1 - b] === next[next.length - 1 - b]
-  ) b++;
-  const insert = next.slice(a, next.length - b);
-  scriptEditor.focus({ preventScroll: true });
-  scriptEditor.setSelectionRange(a, prev.length - b);
-  // execCommand is deprecated but still the only way to edit a textarea that
-  // lands on its native undo stack; fall back to a plain assignment.
-  const ok = document.execCommand && document.execCommand('insertText', false, insert);
-  if (!ok || scriptEditor.value !== next) {
-    scriptEditor.value = next;
-    scriptEditor.dispatchEvent(new Event('input'));
-  }
+  scriptEditor.value = next;
+  scriptEditor.dispatchEvent(new Event('input'));
   scrollEditorTo(a);
 }
+
+// ─── Undo / redo ────────────────────────────────────────────────────────────
+// Steps are script states recorded by runScript. Undo puts the previous one
+// back and redraws in place.
+const history = createHistory();
+const undoBtn = document.getElementById('undo-btn');
+const redoBtn = document.getElementById('redo-btn');
+
+function updateHistoryButtons() {
+  // Typed but not yet run text counts as a step to go back from.
+  const dirty = history.current() !== null && scriptEditor.value !== history.current();
+  undoBtn.disabled = !(history.canUndo() || dirty);
+  redoBtn.disabled = !history.canRedo() || dirty;
+}
+
+function restoreState(script) {
+  if (script === null) return;
+  replaceEditorText(script);
+  runScript({ keepView: true });
+  status.textContent = '';
+}
+
+function undo() {
+  // Unrun typing first becomes a step of its own, so redo can bring it back.
+  if (scriptEditor.value !== history.current()) history.push(scriptEditor.value);
+  restoreState(history.undo());
+  updateHistoryButtons();
+}
+
+function redo() {
+  restoreState(history.redo());
+  updateHistoryButtons();
+}
+
+undoBtn.addEventListener('click', undo);
+redoBtn.addEventListener('click', redo);
+scriptEditor.addEventListener('input', updateHistoryButtons);
+
+// Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z). In the script editor, typing that has not
+// been run yet keeps the textarea's own undo; once the editor holds a recorded
+// state — right after a drag or a run — the keys step through the drawing's
+// history instead. Other text fields (the AI chat) keep their own undo.
+window.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  const k = e.key.toLowerCase();
+  const isUndo = k === 'z' && !e.shiftKey;
+  const isRedo = k === 'y' || (k === 'z' && e.shiftKey);
+  if (!isUndo && !isRedo) return;
+  const t = e.target;
+  const inField = t instanceof HTMLTextAreaElement || t instanceof HTMLInputElement;
+  if (inField && (t !== scriptEditor || scriptEditor.value !== history.current())) return;
+  e.preventDefault();
+  if (isUndo) undo();
+  else redo();
+}, true);
 
 /** Select a whole line of the editor and scroll it into view. */
 function selectLine(lineNo) {

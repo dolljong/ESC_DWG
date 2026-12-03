@@ -1,30 +1,36 @@
 /**
- * Drag editing — pick a shape on the drawing, drag it, and the script follows.
+ * Selecting and dragging shapes on the drawing — the script follows the drag.
  *
- * Only active while the 편집 toggle is on: the viewer's left button pans, and
- * a drawing full of lines would otherwise grab a shape on nearly every pan. In
- * edit mode a press on a shape or one of its grips starts a drag; a press on
- * empty paper still pans.
+ * The left button belongs to this module (the viewer pans with the wheel
+ * button; see main.js). CAD conventions:
  *
- *   grip (vertex, centre, text anchor) — moves that point only (stretch)
- *   body of a shape                    — moves every point it is drawn from
- *   Shift                              — locks the drag to one axis
- *   Esc                                — cancels it
- *   click without moving               — selects the shape's line in the editor
+ *   click a shape              — select it (Shift: add / remove)
+ *   click empty paper          — clear the selection
+ *   drag on empty paper        — selection box:
+ *       left → right  WINDOW   — shapes wholly inside
+ *       right → left  CROSSING — shapes inside or touching the box
+ *   drag a grip                — move that point only (stretch)
+ *   drag a shape               — move it, and the rest of the selection with it
+ *   Shift while dragging       — lock to one axis
+ *   Esc                        — cancel a drag, or clear the selection
  *
- * While dragging, the would-be result is drawn on an overlay canvas: the edited
- * script is re-parsed on every move (cheap — no DXF, no viewer reload) and every
- * shape that comes out different is drawn, so points derived from the dragged
- * one visibly come along. The script itself is only touched on release.
+ * While a shape is dragged, the would-be result is drawn on an overlay canvas:
+ * the edited script is re-parsed on every move (cheap — no DXF, no viewer
+ * reload) and every shape that comes out different is drawn, so points derived
+ * from the dragged ones visibly come along. The script is only touched on release.
  *
- * Dimensions are not draggable: they are drawn from points, and dragging one
- * would mean moving the geometry it measures.
+ * Dimensions can be selected — by click or by box — and move with the rest of
+ * a selection (their points too, so auxiliary points such as `d1` placed only
+ * for a dimension come along). A drag that starts on a dimension line does not
+ * move anything, though: its points are usually the geometry's own corners, and
+ * grabbing the dimension is rarely a request to move those.
  *
  * Screen mapping is the one point-labels.js uses — see the note there.
  */
 
 import { parseScript } from './script-parser.js';
 import { applyMove, entityGrips, wholeEntityEdits, isEditable } from './script-move.js';
+import { entityPath } from './linetypes.js';
 
 /** Pick distance in CSS pixels. */
 const HIT_PX = 6;
@@ -32,9 +38,14 @@ const GRIP_PX = 8;
 /** Movement below this many pixels is a click, not a drag. */
 const CLICK_PX = 3;
 
-const COLOR_HOVER = '#4fc3f7';
+const COLOR_HOVER = 'rgba(79,195,247,0.6)';
+const COLOR_SELECT = '#4fc3f7';
 const COLOR_PREVIEW = '#ffa726';
 const COLOR_GHOST = 'rgba(255,255,255,0.35)';
+const WINDOW_STROKE = '#4a9eff';
+const WINDOW_FILL = 'rgba(74,158,255,0.12)';
+const CROSS_STROKE = '#66bb6a';
+const CROSS_FILL = 'rgba(102,187,106,0.12)';
 
 /**
  * @param {object} o
@@ -45,21 +56,26 @@ const COLOR_GHOST = 'rgba(255,255,255,0.35)';
  * @param {(script: string) => void} o.commit  write the edited script and redraw
  * @param {(line: number) => void} o.selectLine
  * @param {(msg: string) => void} o.notify
+ * @param {(ent: object, all: object[]) => number[][][]} o.dimOutline  where a dimension is drawn
  */
-export function createDragEditor({ viewer, container, getScript, isCurrent, commit, selectLine, notify }) {
+export function createDragEditor({ viewer, container, getScript, isCurrent, commit, selectLine, notify, dimOutline }) {
   const canvas = document.createElement('canvas');
   canvas.id = 'drag-overlay';
   container.appendChild(canvas);
   const ctx = canvas.getContext('2d');
 
-  let enabled = false;
   /** Entities of the drawing on screen, from the last script run. */
   let entities = [];
-  /** @type {{ent: object, grip: object|null} | null} */
+  /** Indices into `entities`. Indices, not objects, so a redraw can keep them. */
+  let selected = new Set();
+  /** @type {{index:number, grip:object|null} | null} */
   let hover = null;
-  /** @type {null | {pointerId:number, ent:object, edits:object[], start:[number,number],
-   *   startPx:[number,number], script:string, moved:boolean, preview:object[], next:string}} */
-  let drag = null;
+  /**
+   * The gesture in progress, from pointerdown to pointerup.
+   *   kind 'box'  — selection box from startPx to nowPx
+   *   kind 'move' — dragging edits; `pending` is a click-to-select not yet decided
+   */
+  let gesture = null;
 
   // ── Screen ↔ drawing ────────────────────────────────────────────────────
 
@@ -88,24 +104,29 @@ export function createDragEditor({ viewer, container, getScript, isCurrent, comm
     return [e.clientX - r.left, e.clientY - r.top];
   }
 
+  const selectable = (ent) => isEditable(wholeEntityEdits(ent));
+  /** Point chains of what is drawn; dimensions come from the generator's own layout. */
+  const outlineOf = (ent) => (isDim(ent) ? dimOutline(ent, entities) : entityOutline(ent));
+
   // ── Picking ─────────────────────────────────────────────────────────────
 
+  /**
+   * What is under the pointer. Grips are offered only on selected shapes —
+   * as in CAD, a shape shows its grips once picked — so that grabbing a line
+   * near its end still moves the line until it has been selected.
+   */
   function pick(px, py) {
     const v = view();
     if (!v || entities.length === 0) return null;
     const p = v.toDrawing(px, py);
 
-    // Grips win over bodies: a corner is where two edges meet, and the user
-    // aiming at it wants the corner.
     let best = null;
     const gripTol = GRIP_PX * v.upp;
-    for (let i = entities.length - 1; i >= 0; i--) {
-      const ent = entities[i];
-      if (isDim(ent)) continue;
-      for (const grip of entityGrips(ent)) {
+    for (const i of selected) {
+      for (const grip of entityGrips(entities[i])) {
         if (!isEditable(grip.edits)) continue;
         const d = Math.hypot(grip.at[0] - p[0], grip.at[1] - p[1]);
-        if (d <= gripTol && (!best || d < best.d)) best = { d, ent, grip };
+        if (d <= gripTol && (!best || d < best.d)) best = { d, index: i, grip };
       }
     }
     if (best) return best;
@@ -113,11 +134,43 @@ export function createDragEditor({ viewer, container, getScript, isCurrent, comm
     const tol = HIT_PX * v.upp;
     for (let i = entities.length - 1; i >= 0; i--) {
       const ent = entities[i];
-      if (isDim(ent) || !isEditable(wholeEntityEdits(ent))) continue;
-      const d = distanceTo(ent, p, v.upp);
-      if (d <= tol && (!best || d < best.d)) best = { d, ent, grip: null };
+      if (!selectable(ent)) continue;
+      const d = isDim(ent) ? outlineDist(outlineOf(ent), p) : distanceTo(ent, p);
+      if (d <= tol && (!best || d < best.d)) best = { d, index: i, grip: null };
     }
     return best;
+  }
+
+  /** Indices of the shapes a selection box takes. */
+  function boxSelect(a, b, crossing) {
+    const v = view();
+    if (!v) return [];
+    const [x0, y0] = v.toDrawing(Math.min(a[0], b[0]), Math.max(a[1], b[1]));
+    const [x1, y1] = v.toDrawing(Math.max(a[0], b[0]), Math.min(a[1], b[1]));
+    const box = [x0, y0, x1, y1];
+    const out = [];
+    entities.forEach((ent, i) => {
+      if (!selectable(ent)) return;
+      const outline = outlineOf(ent);
+      const inside = outline.every((path) => path.every((p) => inBox(p, box)));
+      if (inside || (crossing && touchesBox(ent, outline, box))) out.push(i);
+    });
+    return out;
+  }
+
+  // ── Selection ───────────────────────────────────────────────────────────
+
+  function setSelection(next, additive) {
+    if (additive) {
+      for (const i of next) {
+        if (selected.has(i)) selected.delete(i);
+        else selected.add(i);
+      }
+    } else {
+      selected = new Set(next);
+    }
+    if (selected.size > 0) notify(`${selected.size}개 선택`);
+    redraw();
   }
 
   // ── Drawing the overlay ─────────────────────────────────────────────────
@@ -138,27 +191,48 @@ export function createDragEditor({ viewer, container, getScript, isCurrent, comm
   function redraw() {
     resize();
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    if (!enabled) return;
     const v = view();
     if (!v) return;
 
-    if (drag) {
+    const stroke = (ent, color, width) => {
+      if (isDim(ent)) strokeChains(ctx, outlineOf(ent), v, color, width);
+      else strokeEntity(ctx, ent, v, color, width);
+    };
+
+    if (gesture?.kind === 'move' && gesture.moved) {
       ctx.setLineDash([4, 4]);
-      strokeEntity(ctx, drag.ent, v, COLOR_GHOST, 1);
+      for (const i of gesture.indices) stroke(entities[i], COLOR_GHOST, 1);
       ctx.setLineDash([]);
-      for (const ent of drag.preview) strokeEntity(ctx, ent, v, COLOR_PREVIEW, 2);
+      for (const ent of gesture.preview) stroke(ent, COLOR_PREVIEW, 2);
       return;
     }
-    if (hover) {
-      strokeEntity(ctx, hover.ent, v, COLOR_HOVER, 2);
-      for (const g of entityGrips(hover.ent)) {
+
+    if (hover && !selected.has(hover.index)) stroke(entities[hover.index], COLOR_HOVER, 2);
+    for (const i of selected) {
+      const ent = entities[i];
+      if (!ent) continue;
+      stroke(ent, COLOR_SELECT, 2);
+      for (const g of entityGrips(ent)) {
         if (!isEditable(g.edits)) continue;
         const [x, y] = v.toScreen(g.at);
-        const on = hover.grip && g.at === hover.grip.at;
-        ctx.fillStyle = on ? COLOR_PREVIEW : COLOR_HOVER;
+        const on = hover?.grip && hover.index === i && g.at === hover.grip.at;
+        ctx.fillStyle = on ? COLOR_PREVIEW : COLOR_SELECT;
         const s = on ? 5 : 3.5;
         ctx.fillRect(x - s, y - s, 2 * s, 2 * s);
       }
+    }
+
+    if (gesture?.kind === 'box' && gesture.moved) {
+      const [ax, ay] = gesture.startPx;
+      const [bx, by] = gesture.nowPx;
+      const crossing = bx < ax;
+      ctx.fillStyle = crossing ? CROSS_FILL : WINDOW_FILL;
+      ctx.strokeStyle = crossing ? CROSS_STROKE : WINDOW_STROKE;
+      ctx.lineWidth = 1;
+      ctx.setLineDash(crossing ? [6, 4] : []);
+      ctx.fillRect(ax, ay, bx - ax, by - ay);
+      ctx.strokeRect(ax + 0.5, ay + 0.5, bx - ax, by - ay);
+      ctx.setLineDash([]);
     }
   }
 
@@ -167,7 +241,7 @@ export function createDragEditor({ viewer, container, getScript, isCurrent, comm
   // ── Pointer handling ────────────────────────────────────────────────────
 
   function setHover(h) {
-    const same = h && hover && h.ent === hover.ent && h.grip?.at === hover.grip?.at;
+    const same = h && hover && h.index === hover.index && h.grip?.at === hover.grip?.at;
     if (same || (!h && !hover)) return;
     hover = h;
     container.style.cursor = !h ? '' : h.grip ? 'crosshair' : 'move';
@@ -178,8 +252,8 @@ export function createDragEditor({ viewer, container, getScript, isCurrent, comm
   function dragDelta(e) {
     const v = view();
     const [px, py] = eventPx(e);
-    let dx = (px - drag.startPx[0]) * v.upp;
-    let dy = -(py - drag.startPx[1]) * v.upp;
+    let dx = (px - gesture.startPx[0]) * v.upp;
+    let dy = -(py - gesture.startPx[1]) * v.upp;
     if (e.shiftKey) {
       if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
       else dx = 0;
@@ -188,97 +262,164 @@ export function createDragEditor({ viewer, container, getScript, isCurrent, comm
     return [snap(dx, step), snap(dy, step)];
   }
 
+  // The wheel button pans; stop the browser's own middle-click autoscroll.
+  container.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
+
   container.addEventListener('pointerdown', (e) => {
-    if (!enabled || e.button !== 0) return;
-    const [px, py] = eventPx(e);
-    const hit = pick(px, py);
-    if (!hit) return; // empty paper — let the viewer pan
-    // Capture phase on the container runs before the canvas's own listener,
-    // so stopping here keeps the viewer from starting a pan underneath.
+    if (e.button !== 0) return; // wheel button: the viewer pans
+    // Capture phase on the container runs before the canvas's own listener.
     e.stopPropagation();
     e.preventDefault();
-    if (!isCurrent()) {
-      notify('스크립트가 실행 결과와 다릅니다 — Run Script 후 편집하세요');
+    const startPx = eventPx(e);
+    const hit = pick(...startPx);
+    container.setPointerCapture(e.pointerId);
+
+    // A dimension line can be clicked to select it, but dragging it moves
+    // nothing — see the note at the top.
+    if (hit && !hit.grip && isDim(entities[hit.index])) {
+      gesture = { kind: 'dimclick', pointerId: e.pointerId, hit, startPx, moved: false, shift: e.shiftKey };
       return;
     }
-    container.setPointerCapture(e.pointerId);
-    drag = {
+
+    if (!hit) {
+      gesture = { kind: 'box', pointerId: e.pointerId, startPx, nowPx: startPx, moved: false, shift: e.shiftKey };
+      return;
+    }
+
+    // Dragging a selected shape takes the whole selection along; dragging an
+    // unselected one takes just that one. A grip moves only its point.
+    let indices;
+    let edits;
+    if (hit.grip) {
+      indices = [hit.index];
+      edits = hit.grip.edits;
+    } else {
+      indices = selected.has(hit.index) ? [...selected] : [hit.index];
+      edits = indices.flatMap((i) => wholeEntityEdits(entities[i]));
+    }
+    gesture = {
+      kind: 'move',
       pointerId: e.pointerId,
-      ent: hit.ent,
-      edits: hit.grip ? hit.grip.edits : wholeEntityEdits(hit.ent),
-      startPx: [px, py],
+      hit,
+      indices,
+      edits,
+      startPx,
+      shift: e.shiftKey,
       script: getScript(),
       moved: false,
       preview: [],
       next: null,
       delta: [0, 0],
     };
-    redraw();
   }, true);
 
   container.addEventListener('pointermove', (e) => {
-    if (!enabled) return;
-    if (!drag) {
-      if (e.buttons === 0) {
-        const [px, py] = eventPx(e);
-        setHover(pick(px, py));
-      }
+    const [px, py] = eventPx(e);
+    if (!gesture) {
+      if (e.buttons === 0) setHover(pick(px, py));
       return;
     }
-    if (e.pointerId !== drag.pointerId) return;
-    const [px, py] = eventPx(e);
-    if (!drag.moved && Math.hypot(px - drag.startPx[0], py - drag.startPx[1]) < CLICK_PX) return;
-    drag.moved = true;
+    if (e.pointerId !== gesture.pointerId) return;
+    if (!gesture.moved && Math.hypot(px - gesture.startPx[0], py - gesture.startPx[1]) < CLICK_PX) return;
+
+    if (gesture.kind === 'dimclick') {
+      gesture.moved = true;
+      return;
+    }
+
+    if (gesture.kind === 'box') {
+      gesture.moved = true;
+      gesture.nowPx = [px, py];
+      redraw();
+      return;
+    }
+
+    if (!gesture.moved) {
+      if (!isCurrent()) {
+        notify('스크립트가 실행 결과와 다릅니다 — Run Script 후 이동하세요');
+        gesture = null;
+        return;
+      }
+      gesture.moved = true;
+      // Grabbing an unselected shape selects it, so what moved stays selected.
+      if (!selected.has(gesture.hit.index)) selected = new Set(gesture.indices);
+    }
     const [dx, dy] = dragDelta(e);
-    if (dx === drag.delta[0] && dy === drag.delta[1]) return;
-    drag.delta = [dx, dy];
-    drag.next = applyMove(drag.script, drag.edits, dx, dy);
-    drag.preview = changedEntities(entities, parseScript(drag.next).entities);
+    if (dx === gesture.delta[0] && dy === gesture.delta[1]) return;
+    gesture.delta = [dx, dy];
+    gesture.next = applyMove(gesture.script, gesture.edits, dx, dy);
+    gesture.preview = changedEntities(entities, parseScript(gesture.next).entities);
     notify(`이동 ${fmtNum(dx)}, ${fmtNum(dy)}${e.shiftKey ? ' (축 고정)' : ''}`);
     redraw();
   });
 
-  function endDrag(e, cancel) {
-    if (!drag || (e && e.pointerId !== drag.pointerId)) return;
-    const d = drag;
-    drag = null;
-    if (container.hasPointerCapture(d.pointerId)) container.releasePointerCapture(d.pointerId);
-    hover = null;
-    redraw();
+  function endGesture(e, cancel) {
+    if (!gesture || (e && e.pointerId !== gesture.pointerId)) return;
+    const g = gesture;
+    gesture = null;
+    if (container.hasPointerCapture(g.pointerId)) container.releasePointerCapture(g.pointerId);
+
     if (cancel) {
-      notify('이동 취소');
+      if (g.kind === 'move' && g.moved) notify('이동 취소');
+      redraw();
       return;
     }
-    if (!d.moved) {
-      selectLine(d.ent.src.line);
-      return;
-    }
-    if (d.next && d.next !== d.script) commit(d.next);
-  }
 
-  container.addEventListener('pointerup', (e) => endDrag(e, false));
-  container.addEventListener('pointercancel', (e) => endDrag(e, true));
-  window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && drag) endDrag(null, true);
-  });
-  container.addEventListener('pointerleave', () => { if (!drag) setHover(null); });
-
-  return {
-    setEnabled(on) {
-      enabled = on;
-      container.classList.toggle('edit-mode', on);
-      if (!on) {
-        hover = null;
-        container.style.cursor = '';
+    if (g.kind === 'dimclick') {
+      if (!g.moved) {
+        setSelection([g.hit.index], g.shift);
+        selectLine(entities[g.hit.index].src.line);
       }
       redraw();
-    },
-    isEnabled: () => enabled,
-    /** The entities now on screen — from a script run, or none for an opened file. */
+      return;
+    }
+
+    if (g.kind === 'box') {
+      if (g.moved) {
+        const crossing = g.nowPx[0] < g.startPx[0];
+        setSelection(boxSelect(g.startPx, g.nowPx, crossing), g.shift);
+      } else if (!g.shift) {
+        setSelection([], false); // click on empty paper
+      }
+      redraw();
+      return;
+    }
+
+    if (!g.moved) {
+      // A click: select, and show where in the script the shape comes from.
+      if (!g.hit.grip) setSelection([g.hit.index], g.shift);
+      selectLine(entities[g.hit.index].src.line);
+      redraw();
+      return;
+    }
+    redraw();
+    if (g.next && g.next !== g.script) commit(g.next);
+  }
+
+  container.addEventListener('pointerup', (e) => endGesture(e, false));
+  container.addEventListener('pointercancel', (e) => endGesture(e, true));
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (gesture) endGesture(null, true);
+    else if (selected.size > 0) setSelection([], false);
+  });
+  container.addEventListener('pointerleave', () => { if (!gesture) setHover(null); });
+
+  return {
+    /**
+     * The entities now on screen — from a script run, or none for an opened
+     * file. A selection survives a redraw of the same script structure (a
+     * drag only edits numbers, so entity order is unchanged).
+     */
     setEntities(next) {
+      const prevLen = entities.length;
       entities = next ?? [];
+      if (entities.length !== prevLen) selected = new Set();
       hover = null;
       redraw();
+    },
+    clearSelection() {
+      setSelection([], false);
     },
   };
 }
@@ -323,7 +464,7 @@ function inTriangle(p, a, b, c) {
 /** Rough text box — the viewer's own font metrics are not exposed. */
 function textBox(ent) {
   let w = 0;
-  for (const ch of ent.content) w += ch.charCodeAt(0) > 0x2e80 ? 1.0 : 0.7;
+  for (const ch of ent.content) w += ch.charCodeAt(0) > 0x2e80 ? 1.0 : 0.8;
   w *= ent.height;
   const h = ent.height;
   const [x, y] = ent.position;
@@ -379,6 +520,90 @@ function distanceTo(ent, p) {
       return Infinity;
   }
 }
+
+function outlineDist(chains, p) {
+  let d = Infinity;
+  for (const c of chains) d = Math.min(d, chainDist(p, c));
+  return d;
+}
+
+function strokeChains(ctx, chains, v, color, width) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  for (const c of chains) {
+    ctx.beginPath();
+    c.forEach((p, i) => {
+      const [x, y] = v.toScreen(p);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  }
+}
+
+// ─── Box selection ──────────────────────────────────────────────────────────
+
+/** The entity as point chains: its drawn edges, closed where the shape is. */
+function entityOutline(ent) {
+  switch (ent.type) {
+    case 'solid': {
+      const [a, b, c, d] = ent.points;
+      return [d ? [a, b, d, c, a] : [a, b, c, a]];
+    }
+    case 'donut':
+      return [entityPath({ type: 'circle', center: ent.center, radius: ent.outerD / 2 })];
+    case 'text': {
+      const [x0, y0, x1, y1] = textBox(ent);
+      return [[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]];
+    }
+    default: {
+      const path = entityPath(ent);
+      return path ? [path] : [];
+    }
+  }
+}
+
+function inBox([x, y], [x0, y0, x1, y1]) {
+  return x >= x0 && x <= x1 && y >= y0 && y <= y1;
+}
+
+/** Whether segment a–b meets the box (Liang–Barsky clipping). */
+function segmentHitsBox(a, b, [x0, y0, x1, y1]) {
+  let t0 = 0;
+  let t1 = 1;
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const clip = (p, q) => {
+    if (p === 0) return q >= 0;
+    const r = q / p;
+    if (p < 0) {
+      if (r > t1) return false;
+      if (r > t0) t0 = r;
+    } else {
+      if (r < t0) return false;
+      if (r < t1) t1 = r;
+    }
+    return true;
+  };
+  return clip(-dx, a[0] - x0) && clip(dx, x1 - a[0]) && clip(-dy, a[1] - y0) && clip(dy, y1 - a[1]);
+}
+
+/** Crossing test: an edge meets the box, or the box sits inside a filled shape. */
+function touchesBox(ent, outline, box) {
+  for (const path of outline) {
+    for (let i = 1; i < path.length; i++) {
+      if (segmentHitsBox(path[i - 1], path[i], box)) return true;
+    }
+  }
+  const filled = ent.type === 'solid' || ent.type === 'donut' || ent.type === 'text';
+  if (filled) {
+    const c = [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2];
+    return distanceTo(ent, c) === 0;
+  }
+  return false;
+}
+
+// ─── Drawing ────────────────────────────────────────────────────────────────
 
 function strokeEntity(ctx, ent, v, color, width) {
   ctx.strokeStyle = color;

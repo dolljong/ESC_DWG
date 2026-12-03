@@ -48,6 +48,10 @@
             background: #ff9800;
         }
         #toolbar button.toggle-btn.active:hover { background: #fb8c00; }
+        #toolbar button.history-btn { background: #555; padding: 6px 12px; }
+        #toolbar button.history-btn:hover { background: #666; }
+        #toolbar button:disabled,
+        #toolbar button:disabled:hover { background: #3a3a3a; color: #777; cursor: default; }
         #fileInput { display: none; }
         #fileName { font-size: 14px; color: #aaa; }
         #status { font-size: 13px; color: #888; margin-left: auto; }
@@ -561,8 +565,8 @@
         <input type="file" id="fileInput" accept=".dxf">
         <button id="loadExample">Load Example</button>
         <button id="toggleScript" class="toggle-btn">Script</button>
-        <button id="editMode" class="toggle-btn"
-                title="도면 요소를 끌어서 스크립트 수정 — 꼭짓점: 그 점만, 선·몸통: 전체 이동, Shift: 축 고정, Esc: 취소, 클릭: 해당 줄 선택">편집</button>
+        <button id="undo-btn" class="history-btn" title="실행 취소 (Ctrl+Z)" disabled>↶ 실행 취소</button>
+        <button id="redo-btn" class="history-btn" title="다시 실행 (Ctrl+Y)" disabled>↷ 다시 실행</button>
         <button id="showHelp" class="toggle-btn">도움말</button>
         <span id="fileName">No file loaded</span>
         <span id="status"></span>
