@@ -6,6 +6,7 @@
  */
 
 import { Point, evaluate as safeEval } from './expression.js';
+import { LINETYPES, LINETYPE_NAMES } from './linetypes.js';
 
 export { Point };
 
@@ -17,7 +18,7 @@ export { Point };
  * Models write `rect p1 p3   # top flange` no matter how firmly the spec says
  * comments must own their line, and rejecting that is pointless strictness.
  */
-function stripComment(line) {
+export function stripComment(line) {
   let inQuote = false;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
@@ -28,7 +29,7 @@ function stripComment(line) {
 }
 
 /** Split string by top-level commas (not inside parentheses). */
-function splitCommaTop(s) {
+export function splitCommaTop(s) {
   let depth = 0;
   const parts = [];
   let cur = [];
@@ -70,7 +71,7 @@ function resolvePoint(token, variables) {
 }
 
 /** Split an argument string on whitespace, keeping parenthesised groups whole. */
-function tokeniseArgs(argsStr) {
+export function tokeniseArgs(argsStr) {
   const tokens = [];
   let i = 0;
   const s = argsStr.trim();
@@ -97,11 +98,6 @@ function tokeniseArgs(argsStr) {
   return tokens;
 }
 
-/** Tokenise an argument string into point tokens. */
-function parsePointArgs(argsStr, variables) {
-  return tokeniseArgs(argsStr).map((t) => resolvePoint(t, variables));
-}
-
 /** Extract point-string + remaining tokens from a remainder string
  *  where the first argument is a point (name or parenthesised). */
 function extractPointAndRest(remainder, variables) {
@@ -116,18 +112,22 @@ function extractPointAndRest(remainder, variables) {
     }
     const ptStr = remainder.slice(0, j);
     const rest = remainder.slice(j).trim().split(/\s+/);
-    return { point: resolvePoint(ptStr, variables), rest };
+    return { point: resolvePoint(ptStr, variables), rest, token: ptStr };
   }
   const parts = remainder.split(/\s+/);
   const point = resolvePoint(parts[0], variables);
-  return { point, rest: parts.slice(1) };
+  return { point, rest: parts.slice(1), token: parts[0] };
 }
 
 // ─── Entity keywords ───────────────────────────────────────────────────────
 const ENTITY_KEYWORDS = new Set([
   'line', 'circle', 'arc', 'rect', 'polyline', 'pline',
   'solid', 'donut', 'text', 'hdim', 'vdim', 'ldim', 'adim',
+  'ltype', 'ltscale',
 ]);
+
+/** Shapes that take the current line type; fills, text and dimensions do not. */
+const LINED_TYPES = new Set(['line', 'circle', 'arc', 'rect', 'polyline']);
 
 // ─── Text alignment map ────────────────────────────────────────────────────
 const ALIGN_MAP = {
@@ -172,77 +172,127 @@ export function parseScript(script) {
   const errors = [];
   const points = new Map();
 
+  // Current line type and its scale factor — CAD's CELTYPE / CELTSCALE. Set by
+  // `ltype` / `ltscale`, stamped on every shape drawn after them.
+  let ltype = 'CONTINUOUS';
+  let ltscale = 1;
+
+  // Where each point name was last defined, so an entity can say which lines
+  // hold its geometry — what drag editing rewrites (see script-move.js).
+  const pointDefLine = new Map();
+  let lineNo = 0;
+  /**
+   * Where a point argument comes from:
+   *   name   — a named point; editable on its definition line
+   *   inline — a literal (x, y) on the command line itself
+   *   fixed  — anything else (a name bound some other way); not editable
+   */
+  const ref = (token) => {
+    token = token.trim();
+    if (token.startsWith('(')) return { kind: 'inline', token, line: lineNo };
+    if (pointDefLine.has(token)) return { kind: 'name', name: token, line: pointDefLine.get(token) };
+    return { kind: 'fixed', token };
+  };
+  /** `at` is where the argument resolved to — what drag editing measures movement against. */
+  const src = (tokens, pts) => ({
+    line: lineNo,
+    refs: tokens.map((t, i) => ({ ...ref(t), at: pts[i] })),
+  });
+
   const lines = script.split('\n');
   for (let idx = 0; idx < lines.length; idx++) {
-    const lineNo = idx + 1;
+    lineNo = idx + 1;
     const line = stripComment(lines[idx]).trim();
     if (!line) continue;
 
+    const firstNew = entities.length;
     try {
       const cmdWord = line.split(/\s+/)[0].toLowerCase();
 
+      // ── ltype / ltscale ───────────────────────────────────
+      if (cmdWord === 'ltype') {
+        const name = line.slice(5).trim().toUpperCase();
+        if (!(name in LINETYPES)) {
+          throw new Error(
+            `${name ? `Unknown line type: ${name}` : 'ltype expects a name'} — use ${LINETYPE_NAMES.join(', ')}`,
+          );
+        }
+        ltype = name;
+        continue;
+      }
+      if (cmdWord === 'ltscale') {
+        const v = Number(safeEval(line.slice(7).trim(), variables));
+        if (!(v > 0)) throw new Error('ltscale must be a positive number');
+        ltscale = v;
+        continue;
+      }
+
       // ── line ──────────────────────────────────────────────
       if (cmdWord === 'line') {
-        const pts = parsePointArgs(line.slice(4), variables);
+        const toks = tokeniseArgs(line.slice(4));
+        const pts = toks.map((t) => resolvePoint(t, variables));
         if (pts.length < 2) throw new Error(`line expects at least 2 points, got ${pts.length}`);
         for (let i = 0; i < pts.length - 1; i++) {
-          entities.push({ type: 'line', start: pts[i], end: pts[i + 1] });
+          entities.push({ type: 'line', start: pts[i], end: pts[i + 1], src: src([toks[i], toks[i + 1]], [pts[i], pts[i + 1]]) });
         }
         continue;
       }
 
       // ── circle ────────────────────────────────────────────
       if (cmdWord === 'circle') {
-        const { point: center, rest } = extractPointAndRest(line.slice(6), variables);
+        const { point: center, rest, token } = extractPointAndRest(line.slice(6), variables);
         const radius = Number(safeEval(rest.join(' '), variables));
-        entities.push({ type: 'circle', center, radius });
+        entities.push({ type: 'circle', center, radius, src: src([token], [center]) });
         continue;
       }
 
       // ── arc ───────────────────────────────────────────────
       if (cmdWord === 'arc') {
-        const { point: center, rest } = extractPointAndRest(line.slice(3), variables);
+        const { point: center, rest, token } = extractPointAndRest(line.slice(3), variables);
         if (rest.length !== 3) throw new Error('arc expects: arc <pt> <radius> <startAngle> <endAngle>');
         const radius = Number(safeEval(rest[0], variables));
         const sa = Number(safeEval(rest[1], variables));
         const ea = Number(safeEval(rest[2], variables));
-        entities.push({ type: 'arc', center, radius, startAngle: sa, endAngle: ea });
+        entities.push({ type: 'arc', center, radius, startAngle: sa, endAngle: ea, src: src([token], [center]) });
         continue;
       }
 
       // ── rect ──────────────────────────────────────────────
       if (cmdWord === 'rect') {
-        const pts = parsePointArgs(line.slice(4), variables);
+        const toks = tokeniseArgs(line.slice(4));
+        const pts = toks.map((t) => resolvePoint(t, variables));
         if (pts.length !== 2) throw new Error(`rect expects 2 points, got ${pts.length}`);
-        entities.push({ type: 'rect', p1: pts[0], p2: pts[1] });
+        entities.push({ type: 'rect', p1: pts[0], p2: pts[1], src: src(toks, pts) });
         continue;
       }
 
       // ── polyline / pline ──────────────────────────────────
       if (cmdWord === 'polyline' || cmdWord === 'pline') {
-        const pts = parsePointArgs(line.slice(cmdWord.length), variables);
+        const toks = tokeniseArgs(line.slice(cmdWord.length));
+        const pts = toks.map((t) => resolvePoint(t, variables));
         if (pts.length >= 2) {
-          entities.push({ type: 'polyline', points: pts });
+          entities.push({ type: 'polyline', points: pts, src: src(toks, pts) });
         }
         continue;
       }
 
       // ── donut ─────────────────────────────────────────────
       if (cmdWord === 'donut') {
-        const { point: center, rest } = extractPointAndRest(line.slice(5), variables);
+        const { point: center, rest, token } = extractPointAndRest(line.slice(5), variables);
         if (rest.length !== 2) throw new Error('donut expects: donut <center> <innerDia> <outerDia>');
         const innerD = Number(safeEval(rest[0], variables));
         const outerD = Number(safeEval(rest[1], variables));
         if (outerD <= innerD) throw new Error('outer diameter must be greater than inner diameter');
-        entities.push({ type: 'donut', center, innerD, outerD });
+        entities.push({ type: 'donut', center, innerD, outerD, src: src([token], [center]) });
         continue;
       }
 
       // ── solid ─────────────────────────────────────────────
       if (cmdWord === 'solid') {
-        const pts = parsePointArgs(line.slice(5), variables);
+        const toks = tokeniseArgs(line.slice(5));
+        const pts = toks.map((t) => resolvePoint(t, variables));
         if (pts.length !== 3 && pts.length !== 4) throw new Error(`solid expects 3 or 4 points, got ${pts.length}`);
-        entities.push({ type: 'solid', points: pts });
+        entities.push({ type: 'solid', points: pts, src: src(toks, pts) });
         continue;
       }
 
@@ -257,7 +307,7 @@ export function parseScript(script) {
           const align = ALIGN_MAP[mAlign[2].toUpperCase()];
           const height = Number(safeEval(mAlign[3], variables));
           const content = mAlign[4];
-          entities.push({ type: 'text', position: pos, height, content, align });
+          entities.push({ type: 'text', position: pos, height, content, align, src: src([mAlign[1]], [pos]) });
           continue;
         }
         // Alignment given but height omitted — otherwise this falls through to
@@ -277,7 +327,7 @@ export function parseScript(script) {
           const pos = resolvePoint(mPlain[1], variables);
           const height = Number(safeEval(mPlain[2], variables));
           const content = mPlain[3];
-          entities.push({ type: 'text', position: pos, height, content, align: ALIGN_MAP.LB });
+          entities.push({ type: 'text', position: pos, height, content, align: ALIGN_MAP.LB, src: src([mPlain[1]], [pos]) });
           continue;
         }
         throw new Error('text syntax: text <point> [LB|CB|RB|LM|CM|RM|LT|CT|RT|L|C|R] height "content"');
@@ -309,7 +359,8 @@ export function parseScript(script) {
         }
         const tier = Number(safeEval(tokens[tierAt], variables));
         if (!Number.isFinite(tier)) throw new Error(`${cmdWord} tier must be a number`);
-        const pts = tokens.slice(0, tierAt).map((t) => resolvePoint(t, variables));
+        const ptToks = tokens.slice(0, tierAt);
+        const pts = ptToks.map((t) => resolvePoint(t, variables));
 
         // The direction measured along. adim takes it from the first point to
         // the last, so an intermediate point need not sit exactly on that line.
@@ -340,7 +391,7 @@ export function parseScript(script) {
           }
         }
 
-        entities.push({ type, points: pts, tier });
+        entities.push({ type, points: pts, tier, src: src(ptToks, pts) });
 
         // `sum` repeats the overall span one tier further out — the row a chain
         // of part dimensions is nearly always accompanied by. Two points are
@@ -355,6 +406,7 @@ export function parseScript(script) {
             type,
             points: [pts[0], pts[pts.length - 1]],
             tier: sign * (Math.abs(tier) + 1),
+            src: src([ptToks[0], ptToks[ptToks.length - 1]], [pts[0], pts[pts.length - 1]]),
           });
         }
         continue;
@@ -374,6 +426,7 @@ export function parseScript(script) {
             const py = Number(safeEval(parts[1].trim(), variables));
             variables[varName] = new Point(px, py);
             points.set(varName, { name: varName, x: px, y: py, line: lineNo });
+            pointDefLine.set(varName, lineNo);
             continue;
           } catch {
             // fall through to scalar
@@ -382,12 +435,22 @@ export function parseScript(script) {
         variables[varName] = safeEval(exprStr, variables);
         // A name reused for a plain number is no longer a point to label.
         points.delete(varName);
+        pointDefLine.delete(varName);
         continue;
       }
 
       errors.push({ line: lineNo, message: `Unknown command: ${line}` });
     } catch (e) {
       errors.push({ line: lineNo, message: e.message });
+    } finally {
+      if (ltype !== 'CONTINUOUS') {
+        for (let i = firstNew; i < entities.length; i++) {
+          if (LINED_TYPES.has(entities[i].type)) {
+            entities[i].ltype = ltype;
+            entities[i].ltscale = ltscale;
+          }
+        }
+      }
     }
   }
 

@@ -118,6 +118,36 @@ text pc CM "중앙"        <span class="bad"># 높이 누락 — 오류</span></
 </dl>`,
   },
   {
+    title: '선 종류 (점선 · 중심선 · 숨은선)',
+    body: `
+<p><code>ltype</code> 다음에 그리는 <b>선 · 원 · 호 · 사각형 · 폴리라인</b>이 모두 그 선 종류가 됩니다.
+   다른 <code>ltype</code>이 나올 때까지 유지되며, 문자 · 솔리드 · 도넛 · 치수선에는 적용되지 않습니다.</p>
+<pre>ltype center         <span class="ok"># 중심선 시작</span>
+line cl1 cl2
+ltype hidden         <span class="ok"># 숨은선</span>
+line h1 h2
+ltype continuous     <span class="ok"># 다시 실선</span></pre>
+<dl>
+  <dt><code>ltype &lt;이름&gt;</code></dt>
+  <dd>대소문자 구분 없음.
+    <table class="ltype-table">
+      <tr><td><code>continuous</code></td><td>실선 (기본값)</td></tr>
+      <tr><td><code>dashed</code></td><td>파선 <span class="ok">__ __ __</span></td></tr>
+      <tr><td><code>hidden</code></td><td>숨은선 (짧은 파선) <span class="ok">_ _ _ _</span></td></tr>
+      <tr><td><code>center</code></td><td>중심선 (1점 쇄선) <span class="ok">____ _ ____</span></td></tr>
+      <tr><td><code>phantom</code></td><td>가상선 (2점 쇄선) <span class="ok">____ _ _ ____</span></td></tr>
+      <tr><td><code>dashdot</code></td><td>일점쇄선 (점) <span class="ok">__ . __ .</span></td></tr>
+      <tr><td><code>dot</code></td><td>점선 <span class="ok">. . . . .</span></td></tr>
+    </table></dd>
+
+  <dt><code>ltscale &lt;배율&gt;</code></dt>
+  <dd>이후 도형의 대시 크기에 곱하는 배율입니다(기본 1). <code>0.5</code>면 촘촘하게, <code>2</code>면 성기게.</dd>
+</dl>
+<p class="note">대시 크기는 <b>치수 설정의 도면 배율(DIMSCALE)</b>을 따라갑니다 — 치수 글자와 같은 비율로
+   커지고 작아집니다. DXF로 저장하면 CAD 선 종류(LTYPE)와 <code>LTSCALE</code>이 그대로 들어가므로,
+   CAD에서 열어도 같은 모양이고 선 종류를 바꿀 수도 있습니다.</p>`,
+  },
+  {
     title: '치수선',
     body: `
 <p>점을 <b>두 개 이상</b> 나열합니다. 이웃한 점끼리 치수가 하나씩 만들어지고,
@@ -155,6 +185,26 @@ vdim o2 e1 e2 o3 1 sum</pre></dd>
 </dl>`,
   },
   {
+    title: '도면에서 끌어서 편집',
+    body: `
+<p>툴바의 <b>[편집]</b>을 켜면 도면 요소를 마우스로 끌어 스크립트를 고칠 수 있습니다.
+   요소 위에 마우스를 올리면 하늘색으로 표시되고, 꼭짓점·중심 같은 잡을 곳이 네모로 보입니다.</p>
+<ul>
+  <li><b>꼭짓점(네모)을 끌면</b> 그 점만 옮깁니다 — 사각형 모서리, 선 끝, 원 중심, 문자 위치.</li>
+  <li><b>선·몸통을 끌면</b> 그 요소를 그린 점 전체를 옮깁니다.</li>
+  <li><b>Shift</b>를 누른 채 끌면 가로 또는 세로로만, <b>Esc</b>는 취소, 끌지 않고 <b>클릭</b>하면 그 요소를 그린 줄이 선택됩니다.</li>
+  <li>빈 곳을 끌면 평소처럼 화면이 이동합니다.</li>
+</ul>
+<p>끄는 동안 바뀔 모양이 주황색으로 미리 보이고, 놓으면 <b>점 정의식 끝에 이동량이 더해집니다</b> —
+   수식은 그대로 남습니다.</p>
+<pre>p3 = p2.x, p2.y+H          <span class="ok"># 끌기 전</span>
+p3 = p2.x-195, p2.y+H-160  <span class="ok"># 끈 뒤 — 다시 끌면 같은 숫자에 합쳐짐</span></pre>
+<p class="note">다른 점에서 만든 점(<code>p3 = p1.x+B, …</code>)은 기준점이 움직이면 따라오므로 따로 고치지 않습니다.
+   그래서 같은 점을 쓰는 다른 도형도 함께 움직입니다. 치수선은 끌 수 없습니다.
+   스크립트를 고친 뒤 아직 실행하지 않았다면 먼저 <b>Run Script</b>를 누르세요.
+   스크립트 창에서 <b>Ctrl+Z</b>로 끌기를 되돌릴 수 있습니다.</p>`,
+  },
+  {
     title: '수학 함수',
     body: `
 <p><code>sin cos tan asin acos atan atan2 sqrt hypot ceil floor abs round min max
@@ -166,7 +216,7 @@ int float radians degrees</code> 와 상수 <code>pi</code>.</p>
     body: `
 <ul>
   <li>텍스트 내용은 큰따옴표로 감싸며, 내용 안에 큰따옴표를 넣을 수 없고 한 줄이어야 합니다.</li>
-  <li>레이어, 색상, 선 굵기, 선 종류는 지원하지 않습니다.</li>
+  <li>레이어, 색상, 선 굵기는 지원하지 않습니다. 선 종류는 <code>ltype</code> 명령으로만 바꿉니다.</li>
 </ul>`,
   },
   {

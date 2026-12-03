@@ -352,7 +352,11 @@ pNote = 0, -2500
 
 rect o1 o3
 pline i1 i2 i3 i4 i5 i6 i7 i8 i1
+ltype center         # 중심선 — 이후 도형은 1점 쇄선
+ltscale 0.5          # 짧은 선이라 대시를 절반 크기로
 line cl1 cl2
+ltype continuous     # 다시 실선
+ltscale 1
 
 # 수평 — 벽체두께 · 내공폭 · 벽체두께, sum 으로 전체 폭까지
 hdim o1 d1 d2 o2 -1 sum
@@ -412,6 +416,317 @@ line m3 m4
 
 hdim w1 w2 -1
 text pTitle CB 45 "FLANGE 6-M24 (B.C.D 460)"
+`,
+  },
+
+  {
+    name: '9. 교각 일반도 (평면·정면·측면·기초)',
+    script: `# 교각 일반도 — 평면도 · 정면도 · 측면도 · 기초평면도 (S=1:100)
+# 원형 기둥 + 곡선 하면 코핑 + 말뚝기초(RCD 4본)
+# 원점은 정면도 코핑 상단 좌측 끝입니다. 아래 제원만 바꾸면 네 그림이 함께 바뀝니다.
+# 중심선은 ltype center, 평면도의 숨은선(코핑 하면 곡선 시작점)은 ltype hidden 으로 그립니다.
+# 그림 네 장이 한 도면에 있어 자동 배율로는 치수 글자가 너무 큽니다.
+# [치수 설정]에서 도면 배율(DIMSCALE)을 100 으로 지정하세요 — 원본과 같은 크기가 됩니다.
+# 말뚝 인출선 문자("D=2000 L=8800")와 "R=10000"은 고정 문자라 제원을 바꾸면 함께 고쳐야 합니다.
+
+# ── 코핑 ─────────────────────────────
+Bc = 14700     # 코핑 길이 (교축직각)
+Wc = 2900      # 코핑 폭 (교축방향)
+h1 = 1500      # 코핑 끝단 높이
+h2 = 2000      # 곡선 하면 높이
+Rc = 10000     # 코핑 하면 곡률반지름
+s = 250        # 기둥면 ~ 곡선 시작점 (코핑 하면 평탄부)
+
+# ── 기둥 ─────────────────────────────
+D = 3400       # 원형 기둥 지름
+Hc = 9900      # 코핑 하면 ~ 기초 상면
+
+# ── 기초 · 말뚝 ──────────────────────
+Bf = 10000     # 기초 폭 (정사각형)
+Hf = 2000      # 기초 두께
+lev = 100      # 버림콘크리트 두께 · 확폭
+Dp = 2000      # 말뚝 지름
+Lp = 8800      # 말뚝 길이
+Sp = 6000      # 말뚝 중심 간격
+emb = 100      # 말뚝 머리 근입 깊이
+
+# ── 배치 (그림 사이 간격) ────────────
+yP = 8500      # 평면도 코핑 하단 y
+xS = 33800     # 측면도 중심 x
+xF = 55700     # 기초평면도 중심 x
+yF = -11400    # 기초평면도 중심 y
+
+# ── 파생 값 ──────────────────────────
+R = D/2
+xc = Bc/2                       # 기둥 중심 x
+xa = xc-R-s                     # 곡선 하단 끝 x
+xi = xc-sqrt(R**2-(Wc/2)**2)    # 기둥면과 코핑 전면이 만나는 x
+yb1 = -h1                       # 코핑 끝단 하면
+yb2 = -(h1+h2)                  # 코핑 하면 (기둥 상단)
+ycb = yb2-Hc                    # 기초 상면
+yfb = ycb-Hf                    # 기초 하면
+ypt = yfb+emb                   # 말뚝 머리
+ypb = ypt-Lp                    # 말뚝 끝
+px1 = xc-Sp/2                   # 말뚝 1 중심 x
+px2 = xc+Sp/2                   # 말뚝 2 중심 x
+
+# 코핑 곡선 — (0,yb1)~(xa,yb2) 를 지나는 반지름 Rc 원호의 중심
+cL = hypot(xa, h2)              # 현 길이
+dd = sqrt(Rc**2-(cL/2)**2)      # 현 중점 ~ 중심 거리
+kL = xa/2-dd*h2/cL, (yb1+yb2)/2-dd*xa/cL    # 왼쪽 곡선 중심
+kR = Bc-kL.x, kL.y                          # 오른쪽 곡선 중심
+aS = degrees(atan2(yb2-kL.y, xa-kL.x))      # 왼쪽 곡선 시작각
+aE = degrees(atan2(yb1-kL.y, -kL.x))        # 왼쪽 곡선 끝각
+am = radians((aS+aE)/2)                     # 반지름 인출선 각도
+
+# ═════ 정면도 ═════════════════════════
+f1 = 0, 0              # 코핑 상단 좌
+f2 = Bc, 0             # 코핑 상단 우
+f3 = Bc, yb1           # 코핑 끝단 하면 우
+f4 = 0, yb1            # 코핑 끝단 하면 좌
+a1 = xa, yb2           # 곡선 하단 좌
+a2 = Bc-xa, yb2        # 곡선 하단 우
+i1 = xi, yb2           # 기둥·코핑 교선 좌 (하)
+i2 = Bc-xi, yb2        # 기둥·코핑 교선 우 (하)
+i3 = xi, 0             # 기둥·코핑 교선 좌 (상)
+i4 = Bc-xi, 0          # 기둥·코핑 교선 우 (상)
+c1 = xc-R, yb2         # 기둥 좌 상단
+c2 = xc+R, yb2         # 기둥 우 상단
+c3 = xc-R, ycb         # 기둥 좌 하단
+c4 = xc+R, ycb         # 기둥 우 하단
+g1 = xc-Bf/2, yfb      # 기초 좌하
+g2 = xc+Bf/2, ycb      # 기초 우상
+g3 = xc+Bf/2, yfb      # 기초 우하
+v1 = g1.x-lev, yfb             # 버림 좌상
+v2 = g1.x-lev, yfb-lev         # 버림 좌하
+v3 = g3.x+lev, yfb-lev         # 버림 우하
+v4 = g3.x+lev, yfb             # 버림 우상
+m1 = px1-Dp/2, ypt     # 말뚝 1 좌상
+m2 = px1+Dp/2, ypb     # 말뚝 1 우하
+m3 = px2-Dp/2, ypt     # 말뚝 2 좌상
+m4 = px2+Dp/2, ypb     # 말뚝 2 우하
+cl1 = xc, 0            # 기둥 중심선 상
+cl2 = xc, ycb          # 기둥 중심선 하
+cl3 = px1, ypt         # 말뚝 1 중심선 상
+cl4 = px1, ypb
+cl5 = px2, ypt         # 말뚝 2 중심선 상
+cl6 = px2, ypb
+
+pline f4 f1 f2 f3
+arc kL Rc aS aE
+arc kR Rc 180-aE 180-aS
+line a1 i1
+line a2 i2
+line i3 i1
+line i4 i2
+line c1 c3
+line c2 c4
+rect g1 g2
+pline g1 v1 v2 v3 v4 g3
+rect m1 m2
+rect m3 m4
+ltype center
+line cl1 cl2
+line cl3 cl4
+line cl5 cl6
+ltype continuous
+
+# 곡률반지름 인출선 — 원호 중간점에서 중심 쪽으로
+q1 = kL.x+Rc*cos(am), kL.y+Rc*sin(am)               # 원호 위
+q2 = kL.x+(Rc-2400)*cos(am), kL.y+(Rc-2400)*sin(am) # 인출선 끝
+q3 = q2.x, q2.y+290                                 # 문자
+line q1 q2
+text q3 LB 250 "R=10000"
+
+# 말뚝 인출선
+yL = ypt-5100          # 인출선 높이
+e1 = m1.x-5400, yL     # 인출선 왼쪽 끝
+e2 = m3.x, yL          # 화살 끝 (말뚝 2 좌측면)
+e3 = m1.x, yL          # 화살 끝 (말뚝 1 좌측면)
+e4 = e1.x+250, yL+85   # 문자 1
+e5 = e1.x+250, yL-85   # 문자 2
+line e1 e2
+solid e2 (e2.x-250, yL) (e2.x-250, yL+65)
+solid e3 (e3.x-250, yL) (e3.x-250, yL+65)
+text e4 LB 250 "RCD PILE"
+text e5 LT 250 "D=2000 L=8800"
+
+# 정면도 치수
+d1 = xc-R, 0           # 기둥면 좌 (상단 치수용)
+d2 = xc+R, 0           # 기둥면 우
+d3 = xa, 0             # 곡선 끝 좌
+d4 = Bc-xa, 0          # 곡선 끝 우
+d5 = 0, yb2            # 코핑 하면 (좌측 치수용)
+d6 = 0, ycb            # 기초 상면
+d7 = 0, yfb            # 기초 하면
+d8 = px1, yfb          # 말뚝 1 중심 (하단 치수용)
+d9 = px2, yfb          # 말뚝 2 중심
+hdim f1 d3 d1 i3 i4 d2 d4 f2 1 sum
+vdim f1 f4 d5 d6 d7 -1 sum
+hdim v1 g1 d8 d9 g3 v4 -1
+hdim g1 g3 -2
+
+# ═════ 평면도 ═════════════════════════
+yc = yP+Wc/2           # 평면 중심 y
+n1 = 0, yP             # 코핑 좌하
+n2 = Bc, yP            # 코핑 우하
+n3 = Bc, yP+Wc         # 코핑 우상
+n4 = 0, yP+Wc          # 코핑 좌상
+n5 = xi, yP            # 기둥에 가려지는 끝 (좌하)
+n6 = xi, yP+Wc         # (좌상)
+n7 = Bc-xi, yP         # (우하)
+n8 = Bc-xi, yP+Wc      # (우상)
+nc = xc, yc            # 기둥 중심
+pline n6 n4 n1 n5
+pline n7 n2 n3 n8
+circle nc R
+
+# 숨은선 — 코핑 하면 곡선이 끝나는 위치
+h1p = xa, yP           # 좌 (하)
+h2p = xa, yP+Wc        # 좌 (상)
+h3p = Bc-xa, yP        # 우 (하)
+h4p = Bc-xa, yP+Wc     # 우 (상)
+ltype hidden
+line h1p h2p
+line h3p h4p
+ltype continuous
+
+u1 = xa, n4.y          # 상단 치수용
+u2 = xc-R, n4.y
+u3 = xc+R, n4.y
+u4 = Bc-xa, n4.y
+u5 = 0, yc-R           # 기둥 하단 (좌측 치수용)
+u6 = 0, yc+R           # 기둥 상단
+hdim n4 u1 u2 n6 n8 u3 u4 n3 1 sum
+vdim u5 n1 n4 u6 -1
+
+# ═════ 측면도 ═════════════════════════
+s1 = xS-R, 0           # 기둥 좌 상단
+s2 = xS+R, 0           # 기둥 우 상단
+s3 = xS-R, ycb         # 기둥 좌 하단
+s4 = xS+R, ycb         # 기둥 우 하단
+s5 = xS-Wc/2, 0        # 코핑 좌 상단
+s6 = xS+Wc/2, 0        # 코핑 우 상단
+s7 = xS-Wc/2, yb2      # 코핑 좌 하단
+s8 = xS+Wc/2, yb2      # 코핑 우 하단
+s9 = xS-Wc/2, yb1      # 코핑 끝단선 좌
+s10 = xS+Wc/2, yb1     # 코핑 끝단선 우
+w1 = xS-Bf/2, yfb      # 기초 좌하
+w2 = xS+Bf/2, ycb      # 기초 우상
+w3 = xS+Bf/2, yfb      # 기초 우하
+w4 = w1.x-lev, yfb
+w5 = w1.x-lev, yfb-lev
+w6 = w3.x+lev, yfb-lev
+w7 = w3.x+lev, yfb
+r1 = xS-Sp/2-Dp/2, ypt  # 말뚝 1 좌상
+r2 = xS-Sp/2+Dp/2, ypb  # 말뚝 1 우하
+r3 = xS+Sp/2-Dp/2, ypt  # 말뚝 2 좌상
+r4 = xS+Sp/2+Dp/2, ypb  # 말뚝 2 우하
+sc1 = xS, 0             # 기둥 중심선
+sc2 = xS, ycb
+sc3 = xS-Sp/2, ypt      # 말뚝 중심선
+sc4 = xS-Sp/2, ypb
+sc5 = xS+Sp/2, ypt
+sc6 = xS+Sp/2, ypb
+
+line s1 s2
+line s1 s3
+line s2 s4
+line s5 s7 s8 s6
+line s9 s10
+rect w1 w2
+pline w1 w4 w5 w6 w7 w3
+rect r1 r2
+rect r3 r4
+ltype center
+line sc1 sc2
+line sc3 sc4
+line sc5 sc6
+ltype continuous
+
+# 말뚝 인출선
+yL2 = yL
+k1 = r1.x-5400, yL2    # 인출선 왼쪽 끝
+k2 = r3.x, yL2
+k3 = r1.x, yL2
+k4 = k1.x+250, yL2+85
+k5 = k1.x+250, yL2-85
+line k1 k2
+solid k2 (k2.x-250, yL2) (k2.x-250, yL2+65)
+solid k3 (k3.x-250, yL2) (k3.x-250, yL2+65)
+text k4 LB 250 "RCD PILE"
+text k5 LT 250 "D=2000 L=8800"
+
+# 측면도 치수
+t1 = w1.x, 0           # 좌측 치수 기준선 (기초 좌측면)
+t2 = w1.x, yb1
+t3 = w1.x, yb2
+t4 = w1.x, ycb
+t5 = w1.x, yfb
+t6 = xS-Sp/2, yfb      # 말뚝 1 중심 (하단 치수용)
+t7 = xS+Sp/2, yfb      # 말뚝 2 중심
+hdim s1 s5 s6 s2 1
+vdim t1 t2 t3 t4 t5 -1 sum
+hdim w4 w1 t6 t7 w3 w7 -1
+hdim w1 w3 -2
+
+# 측면도 위 — 기둥 평면
+sp = xS, yc            # 기둥 중심
+sp1 = xS-R, yc+R       # 치수용
+sp2 = xS+R, yc+R
+sp3 = xS, yc+R+1700    # 이름표
+circle sp R
+hdim sp1 sp2 1
+text sp3 CB 700 "기둥"
+
+# ═════ 기초평면도 ═════════════════════
+b1 = xF-Bf/2, yF-Bf/2          # 기초 좌하
+b2 = xF+Bf/2, yF+Bf/2          # 기초 우상
+b3 = b1.x-lev, b1.y-lev        # 버림 좌하
+b4 = b2.x+lev, b2.y+lev        # 버림 우상
+bc = xF, yF                    # 기둥 중심
+o1 = xF-Sp/2, yF+Sp/2          # 말뚝 좌상
+o2 = xF+Sp/2, yF+Sp/2          # 말뚝 우상
+o3 = xF-Sp/2, yF-Sp/2          # 말뚝 좌하
+o4 = xF+Sp/2, yF-Sp/2          # 말뚝 우하
+rect b1 b2
+rect b3 b4
+circle bc R
+circle o1 Dp/2
+circle o2 Dp/2
+circle o3 Dp/2
+circle o4 Dp/2
+
+j1 = b3.x, b2.y        # 상단 치수용 (버림 좌)
+j2 = b1.x, b2.y        # 기초 좌
+j3 = o1.x, b2.y        # 말뚝 좌
+j4 = o2.x, b2.y        # 말뚝 우
+j5 = b2.x, b2.y        # 기초 우
+j6 = b4.x, b2.y        # 버림 우
+z1 = b2.x, b4.y        # 우측 치수용 (버림 상)
+z2 = b2.x, b2.y        # 기초 상
+z3 = b2.x, o2.y        # 말뚝 상
+z4 = b2.x, o4.y        # 말뚝 하
+z5 = b2.x, b1.y        # 기초 하
+z6 = b2.x, b3.y        # 버림 하
+hdim j1 j2 j3 j4 j5 j6 1
+hdim j2 j5 2
+vdim z1 z2 z3 z4 z5 z6 1
+vdim z2 z5 2
+
+# ═════ 제목 ═══════════════════════════
+T0 = xS, yP+Wc+12500           # 도면 제목
+T1 = xS+5200, T0.y-1300        # 축척
+T2 = xc, yP+Wc+5600            # 평면도
+T3 = xc, 4800                  # 정면도
+T4 = xS, 4800                  # 측면도
+T5 = xF, yF+Bf/2+3000          # 기초평면도
+text T0 CB 1000 "교각일반도"
+text T1 LB 700 "S = 1 : 100"
+text T2 CB 700 "평면도"
+text T3 CB 700 "정면도"
+text T4 CB 700 "측면도"
+text T5 CB 700 "기초평면도"
 `,
   },
 ];

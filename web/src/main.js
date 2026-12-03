@@ -7,6 +7,8 @@ import { createPointOverlay } from './point-labels.js';
 import { initDimSettings } from './dim-settings.js';
 import { initChat } from './llm/chat-ui.js';
 import { detectDxfEncoding, fetchBytes } from './dxf-encoding.js';
+import { initPanelResizer } from './panel-resizer.js';
+import { createDragEditor } from './drag-edit.js';
 
 // ─── Viewer initialisation ─────────────────────────────────────────────────
 const container = document.getElementById('viewer');
@@ -74,15 +76,22 @@ async function loadDxf(url, name) {
 fileInput.addEventListener('change', async (e) => {
   const file = e.target.files[0];
   if (!file) return;
+  // An opened file has no script behind it, so nothing on it can be dragged.
+  dragEditor.setEntities([]);
+  lastRunScript = null;
   await loadDxf(URL.createObjectURL(file), file.name);
 });
 
 // ─── Load example ───────────────────────────────────────────────────────────
 document.getElementById('loadExample').addEventListener('click', () => {
+  dragEditor.setEntities([]);
+  lastRunScript = null;
   loadDxf('./T-011.dxf', 'T-011.dxf');
 });
 
 // ─── Script panel toggle ────────────────────────────────────────────────────
+initPanelResizer(scriptPanel, document.getElementById('panel-resizer'));
+
 toggleBtn.addEventListener('click', () => {
   scriptPanel.classList.toggle('visible');
   toggleBtn.classList.toggle('active');
@@ -193,8 +202,10 @@ runScriptBtn.addEventListener('click', runScript);
 
 /** Parse the editor, reporting any errors in the panel. */
 function parseEditor() {
-  const script = scriptEditor.value.trim();
-  if (!script) return [];
+  // Untrimmed: entities remember their line numbers for drag editing, and
+  // trimming leading blank lines would shift every one of them.
+  const script = scriptEditor.value;
+  if (!script.trim()) return [];
 
   const { entities, points, errors } = parseScript(script);
 
@@ -209,20 +220,123 @@ function parseEditor() {
   return entities;
 }
 
-async function runScript() {
+/** The script text the drawing on screen was made from; null for an opened file. */
+let lastRunScript = null;
+
+/**
+ * @param {{keepView?: boolean}} [opts]  keepView: stay where the user is looking
+ *   instead of fitting the new drawing — for drag edits, where a jump to the
+ *   whole drawing after every drop would lose the place being worked on.
+ */
+async function runScript(opts = {}) {
+  const script = scriptEditor.value;
   const entities = parseEditor();
   if (entities.length === 0) return;
 
-  // Generate DXF
+  const view = opts.keepView ? currentView() : null;
   try {
     const dxfString = generateDxf(entities, { dim: dimSettings.get() });
     const blob = new Blob([dxfString], { type: 'application/dxf' });
     const url = URL.createObjectURL(blob);
     await loadDxf(url, 'script output');
+    if (view) restoreView(view);
+    lastRunScript = script;
+    dragEditor.setEntities(entities);
   } catch (err) {
     errorsDiv.style.display = 'block';
     errorsDiv.textContent += `\nDXF generation error: ${err.message}`;
     console.error(err);
+  }
+}
+
+/** What the camera shows, in drawing coordinates (the scene origin moves between loads). */
+function currentView() {
+  const cam = viewer.GetCamera();
+  const origin = viewer.GetOrigin();
+  if (!cam || !origin) return null;
+  return {
+    x: cam.position.x + origin.x,
+    y: cam.position.y + origin.y,
+    width: (cam.right - cam.left) / cam.zoom,
+  };
+}
+
+function restoreView(v) {
+  const origin = viewer.GetOrigin() ?? { x: 0, y: 0 };
+  viewer.SetView({ x: v.x - origin.x, y: v.y - origin.y }, v.width);
+  viewer.Render();
+}
+
+// ─── Drag editing ───────────────────────────────────────────────────────────
+// Drag a shape on the drawing and the script's point definitions follow; see
+// drag-edit.js for the gestures and script-move.js for how the text changes.
+const editBtn = document.getElementById('editMode');
+const dragEditor = createDragEditor({
+  viewer,
+  container,
+  getScript: () => scriptEditor.value,
+  isCurrent: () => lastRunScript !== null && scriptEditor.value === lastRunScript,
+  commit: (next) => {
+    replaceEditorText(next);
+    runScript({ keepView: true });
+  },
+  selectLine,
+  notify: (msg) => { status.textContent = msg; },
+});
+
+editBtn.addEventListener('click', () => {
+  const on = !dragEditor.isEnabled();
+  editBtn.classList.toggle('active', on);
+  dragEditor.setEnabled(on);
+  if (on && lastRunScript === null) status.textContent = 'Run Script 로 그린 도면만 편집할 수 있습니다';
+});
+
+/**
+ * Replace the editor text as an edit the browser can undo, so Ctrl+Z in the
+ * editor takes a drag back. Only the changed span is replaced, which keeps the
+ * undo step small and the caret near the change.
+ */
+function replaceEditorText(next) {
+  const prev = scriptEditor.value;
+  let a = 0;
+  while (a < prev.length && a < next.length && prev[a] === next[a]) a++;
+  let b = 0;
+  while (
+    b < prev.length - a && b < next.length - a &&
+    prev[prev.length - 1 - b] === next[next.length - 1 - b]
+  ) b++;
+  const insert = next.slice(a, next.length - b);
+  scriptEditor.focus({ preventScroll: true });
+  scriptEditor.setSelectionRange(a, prev.length - b);
+  // execCommand is deprecated but still the only way to edit a textarea that
+  // lands on its native undo stack; fall back to a plain assignment.
+  const ok = document.execCommand && document.execCommand('insertText', false, insert);
+  if (!ok || scriptEditor.value !== next) {
+    scriptEditor.value = next;
+    scriptEditor.dispatchEvent(new Event('input'));
+  }
+  scrollEditorTo(a);
+}
+
+/** Select a whole line of the editor and scroll it into view. */
+function selectLine(lineNo) {
+  const lines = scriptEditor.value.split('\n');
+  let start = 0;
+  for (let i = 0; i < lineNo - 1 && i < lines.length; i++) start += lines[i].length + 1;
+  const end = start + (lines[lineNo - 1]?.length ?? 0);
+  scriptEditor.focus({ preventScroll: true });
+  scriptEditor.setSelectionRange(start, end);
+  scrollEditorTo(start);
+  status.textContent = `Line ${lineNo}`;
+}
+
+function scrollEditorTo(offset) {
+  const line = scriptEditor.value.slice(0, offset).split('\n').length;
+  const lh = parseFloat(getComputedStyle(scriptEditor).lineHeight) || 20;
+  const target = (line - 1) * lh;
+  const top = scriptEditor.scrollTop;
+  if (target < top || target > top + scriptEditor.clientHeight - 2 * lh) {
+    scriptEditor.scrollTop = Math.max(0, target - scriptEditor.clientHeight / 3);
   }
 }
 

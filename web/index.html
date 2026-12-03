@@ -60,8 +60,8 @@
 
         /* ── Script panel ────────────────────────────── */
         #script-panel {
-            width: 380px;
-            min-width: 380px;
+            width: 380px;           /* user-adjustable; see src/panel-resizer.js */
+            flex-shrink: 0;
             background: #252525;
             border-right: 1px solid #444;
             display: flex;
@@ -262,14 +262,41 @@
         #chat-send:disabled { background: #555; cursor: default; }
 
         /* ── Viewer ──────────────────────────────────── */
+        /* ── Panel splitter ──────────────────────────── */
+        #panel-resizer {
+            display: none;          /* only alongside a visible script panel */
+            width: 6px;
+            margin-left: -3px;      /* straddle the panel's border */
+            margin-right: -3px;
+            position: relative;
+            z-index: 5;
+            cursor: col-resize;
+            touch-action: none;
+            flex-shrink: 0;
+        }
+        #script-panel.visible + #panel-resizer { display: block; }
+        #panel-resizer:hover,
+        body.resizing-panel #panel-resizer { background: #4a9eff; }
+        body.resizing-panel { cursor: col-resize; user-select: none; }
+
         #viewer {
             flex: 1;
             min-width: 0;
+            position: relative;
         }
 
         /* ── Point name overlay ──────────────────────── */
         /* Sits over the canvas; never takes the pointer, so pan and zoom still
            reach the viewer underneath. */
+        /* ── Drag edit overlay (src/drag-edit.js) ───────── */
+        #drag-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            pointer-events: none;
+            z-index: 4;
+        }
+
         #point-overlay {
             position: absolute;
             inset: 0;
@@ -379,6 +406,8 @@
             color: #d7ba7d;
         }
         #help-body dt code { font-size: 13px; color: #9cdcfe; }
+        #help-body .ltype-table { border-collapse: collapse; margin: 4px 0; font-size: 13px; }
+        #help-body .ltype-table td { padding: 2px 14px 2px 0; }
         #help-body pre {
             margin: 6px 0;
             padding: 8px 10px;
@@ -532,6 +561,8 @@
         <input type="file" id="fileInput" accept=".dxf">
         <button id="loadExample">Load Example</button>
         <button id="toggleScript" class="toggle-btn">Script</button>
+        <button id="editMode" class="toggle-btn"
+                title="도면 요소를 끌어서 스크립트 수정 — 꼭짓점: 그 점만, 선·몸통: 전체 이동, Shift: 축 고정, Esc: 취소, 클릭: 해당 줄 선택">편집</button>
         <button id="showHelp" class="toggle-btn">도움말</button>
         <span id="fileName">No file loaded</span>
         <span id="status"></span>
@@ -567,6 +598,8 @@
                 </div>
             </div>
         </div>
+
+        <div id="panel-resizer" title="끌어서 패널 폭 조절 · 더블클릭하면 기본 폭"></div>
 
         <div id="viewer"></div>
     </div>

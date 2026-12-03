@@ -11,6 +11,7 @@ import {
   TextHorizontalAlignment,
   TextVerticalAlignment,
 } from '@tarikjabiri/dxf';
+import { LINETYPES, entityPath, dashPath } from './linetypes.js';
 
 /** Facets around a donut. Smooth enough that a rebar dot reads as a circle. */
 const DONUT_SEGMENTS = 32;
@@ -486,17 +487,44 @@ export function generateDxf(entities, { forCad = false, dim = {} } = {}) {
   let dimStyle = null;
   let dimCount = 0;
 
+  // Line types: LTSCALE follows DIMSCALE, the one "plot scale" this app has,
+  // so dashes keep their size relative to the dimension text.
+  const ltScale = dimSizes.scale;
+  const ltypesAdded = new Set();
+
   for (const ent of entities) {
+    const pattern = ent.ltype ? LINETYPES[ent.ltype] : null;
+    /** Entity options carrying the line type, for the CAD export only. */
+    let lt = {};
+    if (pattern) {
+      if (!forCad) {
+        // dxf-viewer draws every line solid, so lay the dashes out here.
+        const path = entityPath(ent);
+        for (const dash of dashPath(path, pattern.elements, ltScale * (ent.ltscale ?? 1))) {
+          if (dash.length >= 2) dxf.addLWPolyline(dash.map(([x, y]) => ({ point: point2d(x, y) })));
+        }
+        continue;
+      }
+      if (ltypesAdded.size === 0) dxf.setVariable('$LTSCALE', { 40: ltScale });
+      if (!ltypesAdded.has(ent.ltype)) {
+        dxf.addLType(ent.ltype, pattern.descriptive, pattern.elements);
+        ltypesAdded.add(ent.ltype);
+      }
+      lt = { lineType: ent.ltype };
+      if (ent.ltscale && ent.ltscale !== 1) lt.lineTypeScale = ent.ltscale;
+    }
+
     switch (ent.type) {
       case 'line':
         dxf.addLine(
           point3d(ent.start[0], ent.start[1], 0),
           point3d(ent.end[0], ent.end[1], 0),
+          lt,
         );
         break;
 
       case 'circle':
-        dxf.addCircle(point3d(ent.center[0], ent.center[1], 0), ent.radius);
+        dxf.addCircle(point3d(ent.center[0], ent.center[1], 0), ent.radius, lt);
         break;
 
       case 'arc':
@@ -505,6 +533,7 @@ export function generateDxf(entities, { forCad = false, dim = {} } = {}) {
           ent.radius,
           ent.startAngle,
           ent.endAngle,
+          lt,
         );
         break;
 
@@ -518,7 +547,7 @@ export function generateDxf(entities, { forCad = false, dim = {} } = {}) {
             { point: point2d(x2, y2) },
             { point: point2d(x1, y2) },
           ],
-          { flags: LWPolylineFlags.Closed },
+          { flags: LWPolylineFlags.Closed, ...lt },
         );
         break;
       }
@@ -526,6 +555,7 @@ export function generateDxf(entities, { forCad = false, dim = {} } = {}) {
       case 'polyline':
         dxf.addLWPolyline(
           ent.points.map(([x, y]) => ({ point: point2d(x, y) })),
+          lt,
         );
         break;
 

@@ -58,7 +58,7 @@ p1..pn for a main outline, o1..on / i1..in for outer vs inner outlines,
 a1..an for a traced perimeter, c1..cn for circle centres, d1..dn or e1..en for
 dimension helper points, pTitle / pNote / pTop for label anchors. Do not name a
 point after a command word (line, rect, text, arc, solid, donut, hdim, vdim,
-ldim, adim, circle, pline, polyline), after \`sum\`, or after a math function.
+ldim, adim, circle, pline, polyline, ltype, ltscale), after \`sum\`, or after a math function.
 
 Why: the named points are the drawing's vocabulary. When revising a script,
 REUSE the existing names — keep them stable, add new points to the point block
@@ -117,6 +117,25 @@ rather than renaming or inlining coordinates, and refer to geometry by name
         perpendicular to that line, positive to its left.
         adim p1 p3 1
 
+### Line types
+
+    ltype <name>
+        Sets the line type for every line, circle, arc, rect and polyline that
+        follows, until the next ltype. It has no effect on text, solid, donut
+        or dimensions. Names (case-insensitive):
+        CONTINUOUS (solid, the default), DASHED, HIDDEN, CENTER, PHANTOM,
+        DASHDOT, DOT.
+        Use CENTER for centre lines, HIDDEN for hidden edges, DASHED for
+        general dashed lines. Switch back with \`ltype continuous\`.
+        ltype center
+        line cl1 cl2
+        ltype continuous
+
+    ltscale <factor>
+        Multiplies the dash pattern size of the shapes that follow (default 1).
+        The base size follows DIMSCALE, so it is rarely needed — only to make
+        one group of dashes finer (0.5) or coarser (2).
+
 ### How dimensions work
 
 LIST THE POINTS, DO NOT REPEAT THE COMMAND. Consecutive points each become one
@@ -169,7 +188,8 @@ Trigonometric functions take RADIANS — use radians(45) to convert from degrees
 - A dimension's last number is a tier (1, 2, -1 …), never a distance in drawing
   units, and the dimension line is placed relative to the first point, never to
   the origin.
-- There are no layers, colours, line weights or line types. Do not invent
+- There are no layers, colours or line weights. Line types are set only with
+  the ltype command — never as an option on a drawing command. Do not invent
   commands or options beyond the list above.`
 
 /** Few-shot examples: request → expected output. */
