@@ -8,5 +8,5 @@
  * Kept as .mjs so the Vite config (Node) and the browser can share it, and
  * so the proxy's allowlist can never drift from what the client asks for.
  */
-export const MODEL_ID = 'deepseek/deepseek-v4-flash'
-export const MODEL_LABEL = 'DeepSeek V4 Flash'
+export const MODEL_ID = 'deepseek/deepseek-v4.1-flash-1017'
+export const MODEL_LABEL = 'DeepSeek V4.1 Flash'

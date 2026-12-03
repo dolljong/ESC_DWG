@@ -14,7 +14,7 @@
  */
 
 define('OPENROUTER',  'https://openrouter.ai/api/v1/chat/completions');
-define('MODEL_ID',    'deepseek/deepseek-v4-flash');
+define('MODEL_ID',    'deepseek/deepseek-v4.1-flash-1017');
 define('MAX_TOKENS',  16000);
 define('TIMEOUT_SEC', 120);
 
